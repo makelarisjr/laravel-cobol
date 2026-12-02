@@ -4,7 +4,7 @@
 *>   global middleware, "before" phases (outermost first)
 *>     -> Router (404 / 405 here)
 *>       -> [web] group "before" phases: sessions, CSRF
-*>         -> the route's own middleware: auth, guest
+*>         -> the route's own middleware: auth, guest, throttle
 *>           -> controller
 *>         -> ...and back out, "after" phases, innermost first
 *>   global middleware, "after" phases (innermost first)
@@ -16,6 +16,7 @@
 *> Laravel builds this onion out of closures ($next). COBOL has no
 *> closures, so each middleware is a program called twice, once per
 *> phase. Setting RES-HALTED in "before" answers the request early.
+*> A fourth argument carries its parameters: "6,1" for throttle:6,1.
 *> ===============================================================
 IDENTIFICATION DIVISION.
 PROGRAM-ID. Kernel.
@@ -35,10 +36,14 @@ WORKING-STORAGE SECTION.
 01 WS-GROUP                     PIC X.
 01 WS-MIDDLEWARE-COUNT          PIC 9(4) COMP VALUE 0.
 01 WS-MIDDLEWARE-LIST.
-    05 WS-MIDDLEWARE            PIC X(31) OCCURS 16 TIMES.
+    05 WS-MIDDLEWARE OCCURS 16 TIMES.
+        10 WS-MIDDLEWARE-PROGRAM PIC X(31).
+        10 WS-MIDDLEWARE-PARAMS PIC X(64).
 01 WS-WEB-COUNT                 PIC 9(4) COMP VALUE 0.
 01 WS-WEB-LIST.
-    05 WS-WEB                   PIC X(31) OCCURS 16 TIMES.
+    05 WS-WEB OCCURS 16 TIMES.
+        10 WS-WEB-PROGRAM       PIC X(31).
+        10 WS-WEB-PARAMS        PIC X(64).
 *> [aliases]: "auth" -> Authenticate, as in Laravel's middleware aliases
 01 WS-ALIAS-COUNT               PIC 9(4) COMP VALUE 0.
 01 WS-ALIAS-LIST.
@@ -48,9 +53,15 @@ WORKING-STORAGE SECTION.
 *> The onion around a controller: the web group, then the route's own
 01 WS-ROUTE-COUNT               PIC 9(4) COMP.
 01 WS-ROUTE-LIST.
-    05 WS-ROUTE-MW              PIC X(31) OCCURS 24 TIMES.
+    05 WS-ROUTE-MW OCCURS 24 TIMES.
+        10 WS-ROUTE-PROGRAM     PIC X(31).
+        10 WS-ROUTE-PARAMS      PIC X(64).
+*> One entry: "throttle:6,1" -> ThrottleRequests, "6,1"
 01 WS-NAME                      PIC X(64).
+01 WS-PROGRAM                   PIC X(31).
+01 WS-PARAMS                    PIC X(64).
 01 WS-PTR                       PIC 9(4) COMP.
+01 WS-COLON                     PIC 9(4) COMP.
 01 J                            PIC S9(4) COMP.
 01 WS-LINE                      PIC X(256).
 01 WS-RAN                       PIC S9(4) COMP.
@@ -81,9 +92,10 @@ PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE.
     PERFORM VARYING I FROM 1 BY 1
             UNTIL I > WS-MIDDLEWARE-COUNT OR RES-IS-HALTED
         MOVE I TO WS-RAN
-        CALL WS-MIDDLEWARE(I) USING HTTP-REQUEST HTTP-RESPONSE WS-PHASE
+        CALL WS-MIDDLEWARE-PROGRAM(I) USING HTTP-REQUEST HTTP-RESPONSE
+                WS-PHASE WS-MIDDLEWARE-PARAMS(I)
             ON EXCEPTION
-                MOVE WS-MIDDLEWARE(I) TO WS-MISSING
+                MOVE WS-MIDDLEWARE-PROGRAM(I) TO WS-MISSING
                 PERFORM MISSING-MIDDLEWARE
         END-CALL
     END-PERFORM
@@ -99,7 +111,8 @@ PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE.
     *> On the way out: "after" phases, innermost first
     MOVE "after" TO WS-PHASE
     PERFORM VARYING I FROM WS-RAN BY -1 UNTIL I < 1
-        CALL WS-MIDDLEWARE(I) USING HTTP-REQUEST HTTP-RESPONSE WS-PHASE
+        CALL WS-MIDDLEWARE-PROGRAM(I) USING HTTP-REQUEST HTTP-RESPONSE
+                WS-PHASE WS-MIDDLEWARE-PARAMS(I)
             ON EXCEPTION
                 CONTINUE
         END-CALL
@@ -143,9 +156,10 @@ RUN-WEB-GROUP.
     PERFORM VARYING I FROM 1 BY 1
             UNTIL I > WS-ROUTE-COUNT OR RES-IS-HALTED
         MOVE I TO WS-WEB-RAN
-        CALL WS-ROUTE-MW(I) USING HTTP-REQUEST HTTP-RESPONSE WS-PHASE
+        CALL WS-ROUTE-PROGRAM(I) USING HTTP-REQUEST HTTP-RESPONSE
+                WS-PHASE WS-ROUTE-PARAMS(I)
             ON EXCEPTION
-                MOVE WS-ROUTE-MW(I) TO WS-MISSING
+                MOVE WS-ROUTE-PROGRAM(I) TO WS-MISSING
                 PERFORM MISSING-MIDDLEWARE
         END-CALL
     END-PERFORM
@@ -156,15 +170,16 @@ RUN-WEB-GROUP.
     END-IF
     MOVE "after" TO WS-PHASE
     PERFORM VARYING I FROM WS-WEB-RAN BY -1 UNTIL I < 1
-        CALL WS-ROUTE-MW(I) USING HTTP-REQUEST HTTP-RESPONSE WS-PHASE
+        CALL WS-ROUTE-PROGRAM(I) USING HTTP-REQUEST HTTP-RESPONSE
+                WS-PHASE WS-ROUTE-PARAMS(I)
             ON EXCEPTION
                 CONTINUE
         END-CALL
     END-PERFORM.
 
 ADD-ROUTE-MIDDLEWARE.
-    *> "auth guest" -> each name, through the aliases. A name that is
-    *> not an alias is taken as the program's own name.
+    *> "auth throttle:6,1" -> each name, through the aliases. A name
+    *> that is not an alias is taken as the program's own name.
     MOVE 1 TO WS-PTR
     PERFORM UNTIL WS-PTR > LENGTH OF REQ-MIDDLEWARE
         MOVE SPACES TO WS-NAME
@@ -178,14 +193,31 @@ ADD-ROUTE-MIDDLEWARE.
         IF WS-ROUTE-COUNT >= 24
             EXIT PERFORM
         END-IF
+        PERFORM SPLIT-NAME
+        PERFORM RESOLVE-ALIAS
         ADD 1 TO WS-ROUTE-COUNT
-        MOVE WS-NAME TO WS-ROUTE-MW(WS-ROUTE-COUNT)
-        PERFORM VARYING J FROM 1 BY 1 UNTIL J > WS-ALIAS-COUNT
-            IF WS-ALIAS-NAME(J) = WS-NAME
-                MOVE WS-ALIAS-PROGRAM(J) TO WS-ROUTE-MW(WS-ROUTE-COUNT)
-                EXIT PERFORM
-            END-IF
-        END-PERFORM
+        MOVE WS-PROGRAM TO WS-ROUTE-PROGRAM(WS-ROUTE-COUNT)
+        MOVE WS-PARAMS TO WS-ROUTE-PARAMS(WS-ROUTE-COUNT)
+    END-PERFORM.
+
+SPLIT-NAME.
+    *> "throttle:6,1" -> "throttle" and "6,1"
+    MOVE SPACES TO WS-PROGRAM WS-PARAMS
+    MOVE 1 TO WS-COLON
+    UNSTRING WS-NAME DELIMITED BY ":"
+        INTO WS-PROGRAM
+        WITH POINTER WS-COLON
+    END-UNSTRING
+    IF WS-COLON <= LENGTH OF WS-NAME
+        MOVE WS-NAME(WS-COLON:) TO WS-PARAMS
+    END-IF.
+
+RESOLVE-ALIAS.
+    PERFORM VARYING J FROM 1 BY 1 UNTIL J > WS-ALIAS-COUNT
+        IF WS-ALIAS-NAME(J) = WS-PROGRAM
+            MOVE WS-ALIAS-PROGRAM(J) TO WS-PROGRAM
+            EXIT PERFORM
+        END-IF
     END-PERFORM.
 
 CALL-CONTROLLER.
@@ -257,17 +289,33 @@ LOAD-MIDDLEWARE.
             END-IF
             EXIT PERFORM CYCLE
         END-IF
+        MOVE WS-LINE TO WS-NAME
+        PERFORM SPLIT-NAME
         IF WS-GROUP = "W"
             IF WS-WEB-COUNT < 16
                 ADD 1 TO WS-WEB-COUNT
-                MOVE WS-LINE TO WS-WEB(WS-WEB-COUNT)
+                MOVE WS-PROGRAM TO WS-WEB-PROGRAM(WS-WEB-COUNT)
+                MOVE WS-PARAMS TO WS-WEB-PARAMS(WS-WEB-COUNT)
             END-IF
         ELSE
             IF WS-MIDDLEWARE-COUNT < 16
                 ADD 1 TO WS-MIDDLEWARE-COUNT
-                MOVE WS-LINE TO WS-MIDDLEWARE(WS-MIDDLEWARE-COUNT)
+                MOVE WS-PROGRAM TO WS-MIDDLEWARE-PROGRAM(WS-MIDDLEWARE-COUNT)
+                MOVE WS-PARAMS TO WS-MIDDLEWARE-PARAMS(WS-MIDDLEWARE-COUNT)
             END-IF
         END-IF
     END-PERFORM
-    CLOSE MIDDLEWARE-FILE.
+    CLOSE MIDDLEWARE-FILE
+    *> The aliases come last in the file, so the groups can use them
+    *> only once it has all been read
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > WS-MIDDLEWARE-COUNT
+        MOVE WS-MIDDLEWARE-PROGRAM(I) TO WS-PROGRAM
+        PERFORM RESOLVE-ALIAS
+        MOVE WS-PROGRAM TO WS-MIDDLEWARE-PROGRAM(I)
+    END-PERFORM
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > WS-WEB-COUNT
+        MOVE WS-WEB-PROGRAM(I) TO WS-PROGRAM
+        PERFORM RESOLVE-ALIAS
+        MOVE WS-PROGRAM TO WS-WEB-PROGRAM(I)
+    END-PERFORM.
 END PROGRAM Kernel.

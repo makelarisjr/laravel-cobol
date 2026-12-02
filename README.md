@@ -4,8 +4,8 @@ Laravel, ported to COBOL (GnuCOBOL 3.2).
 
 It has routing, middleware, controllers, Blade templates, sessions, CSRF
 protection, forms with validation and old input, authentication with Argon2id
-password hashing, a model stored in an indexed file, an `artisan` command line
-and Pest-style tests. The home page is Laravel 13's welcome page, rendered by
+password hashing, rate limiting, a model stored in an indexed file, an `artisan`
+command line and Pest-style tests. The home page is Laravel 13's welcome page, rendered by
 COBOL.
 
 ## Quick start
@@ -16,7 +16,7 @@ cp .env.example .env              # optional: every setting has a default
 make                              # builds public/index.cgi, ./artisan, build/run-tests
 ./artisan migrate                 # creates storage/database/users.dat
 ./artisan serve                   # http://127.0.0.1:8000 (needs python3); register at /register
-./artisan test                    # 56 feature tests
+./artisan test                    # 72 feature tests
 ```
 
 It needs GnuCOBOL 3.2 built with indexed-file support (Homebrew's and Debian's
@@ -40,16 +40,17 @@ The image is Debian 13 with GnuCOBOL's runtime, libsodium and lighttpd
 tests, so a failing test stops it. The container runs as `www-data` and creates
 any missing table when it starts.
 
-- **Data** lives in `/app/storage` (tables, sessions, the maintenance flag): keep
-  it on a volume. A bind-mounted directory must be writable by `www-data`
+- **Data** lives in `/app/storage` (tables, sessions, rate limits, the
+  maintenance flag): keep it on a volume. A bind-mounted directory must be writable by `www-data`
   (uid 33).
 - **Settings** come from `docker run -e`: `APP_NAME`, `SESSION_LIFETIME`, and
-  any other `APP_*`, `DB_*`, `SESSION_*` or `ARGON_*` variable reaches the app.
+  any other `APP_*`, `DB_*`, `SESSION_*`, `ARGON_*` or `CACHE_*` variable
+  reaches the app.
 - **Artisan** works inside the container: `docker exec <container> ./artisan down`.
 
 `sh tests/docker.sh` builds the image, starts a container and checks it over
 HTTP: pages, CSS, registering, logging in and out, a form and its CSRF token,
-maintenance mode, and a login and data that survive a restart. CI runs it on
+rate limits, maintenance mode, and a login and data that survive a restart. CI runs it on
 every push.
 
 ## How a request flows
@@ -62,7 +63,7 @@ web server ──CGI──▶ public/index.cgi              (FrontController)
                         global middleware         bootstrap/middleware.txt, outermost first
                         Router                    routes/web.txt → "UserController@update"
                         [web] middleware          StartSession, VerifyCsrfToken
-                        route middleware          auth, guest: the route's own
+                        route middleware          auth, guest, throttle:6,1: the route's own
                         CALL "UserController"     the name is data, resolved at run time
                         middleware "after"        innermost first; the session is saved
                       SendResponse                HTTP-RESPONSE → stdout
@@ -91,6 +92,7 @@ Laravel's `public/index.php` finds the app in `__DIR__.'/../'`.
 | `database/migrations/*.php`          | `database/migrations.txt`, one line per table, in order |
 | `resources/views/*.blade.php`        | `resources/views/*.blade.html`                         |
 | `storage/framework/sessions`         | `storage/framework/sessions` (the file driver)         |
+| `config/cache.php`, `storage/framework/cache` | `CACHE_STORE`, `CACHE_PATH` in `.env`; `storage/framework/cache` (the file store) |
 | `vendor/laravel/framework`           | `framework/`                                           |
 | `.env`, `env()`                      | `.env`, `CALL "Env"`                                   |
 | `php artisan`                        | `./artisan`                                            |
@@ -263,8 +265,9 @@ down, as Laravel's `phpunit.xml` does for bcrypt.
 As in Laravel, logging in gives the session a new id, and logging out empties
 the session and replaces its CSRF token. A failed login says "These credentials
 do not match our records." whether the email or the password was wrong, and
-takes about as long either way. Users made on the users page have no password,
-so they can't log in.
+takes about as long either way. Five failures for one email from one address
+lock it for a minute (see [Rate limiting](#rate-limiting)). Users made on the
+users page have no password, so they can't log in.
 
 Tests can skip the login form:
 
@@ -275,21 +278,59 @@ Tests can skip the login form:
     CALL "AssertAuthenticated"
 ```
 
+## Rate limiting
+
+The `throttle` middleware takes Laravel's parameters after a colon:
+
+```
+POST    /register           RegisteredUserController@store          guest throttle:6,1
+```
+
+That's six sign-ups a minute per address, or per user for a logged-in route.
+The seventh request gets 429 Too Many Requests with `Retry-After` and
+`X-RateLimit-Reset`, and every response says where it stands with
+`X-RateLimit-Limit` and `X-RateLimit-Remaining`. `throttle:10|60,1` gives guests
+10 and users 60, and a third parameter is a key prefix for a separate count.
+
+Under it is the `RateLimiter` facade, for limits a controller keeps itself. The
+login form uses it the way Breeze's `LoginRequest` does, keyed on the email and
+the address:
+
+```cobol
+    CALL "RateLimiterTooManyAttempts" USING WS-KEY "5" WS-TOO-MANY
+    IF WS-TOO-MANY = "Y"
+        CALL "RateLimiterAvailableIn" USING WS-KEY WS-SECONDS
+        ...                                         *> "Please try again in 60 seconds."
+    CALL "RateLimiterHit" USING WS-KEY "60"         *> RateLimiter::hit($key, 60)
+    CALL "RateLimiterClear" USING WS-KEY            *> after a successful login
+```
+
+The counts live in `storage/framework/cache`, one small file per key. The file
+is named by a BLAKE2b hash of the key (libsodium again), so no email address
+ends up in a file name. `CACHE_STORE=array` keeps them in memory instead, for
+the life of the process, which is what the tests use. Tests move the clock with
+`FreezeTime` and `Travel`, like `$this->travel(61)->seconds()`.
+
 ## What was ported
 
 - **Routing**: `{id}` parameters, first match wins, 404, and 405 when the path exists
   for another method. `route:list` prints the table the way Laravel does, and
   `route:list -v` adds each route's middleware.
 - **Middleware**: global middleware runs in onion order, then the `web` group for
-  matched routes, then the route's own middleware, by alias. Each middleware is
+  matched routes, then the route's own middleware, by alias, with parameters
+  after a colon (`throttle:6,1`). Each middleware is
   called twice, once per phase, instead of receiving a `$next` closure. A
   "before" phase can answer early, and the middleware outside it still runs on
   the way out.
 - **Authentication**: registration, login and logout as in Breeze, the `auth`
   and `guest` middleware, `Auth::attempt`, `Auth::login`, `Auth::logout`,
   `auth()->check()`, `auth()->id()`, `auth()->user()`, and
-  `redirect()->intended()`. Passwords are hashed with Argon2id (libsodium), in
-  PHP's format.
+  `redirect()->intended()`, and Breeze's login throttling. Passwords are hashed
+  with Argon2id (libsodium), in PHP's format.
+- **Rate limiting**: the `throttle` middleware (`max,minutes,prefix` and
+  `guests|users`), its headers and 429 response, and the `RateLimiter` facade:
+  `hit`, `tooManyAttempts`, `attempts`, `remaining`, `availableIn`, `clear`.
+  The cache has a file store and an array store.
 - **Sessions**: the file driver, a 40-character random id from `/dev/urandom` in
   an `HttpOnly`, `SameSite=Lax` cookie, `SESSION_LIFETIME` (minutes idle),
   `SESSION_COOKIE` and `SESSION_PATH` settings. An unknown or expired id is
@@ -327,8 +368,10 @@ Tests can skip the login form:
 - **Testing**: in-process `Get`/`PostForm` calls through the Kernel with a cookie
   jar, the CSRF token added to form posts automatically, `FollowRedirect`,
   `AssertRedirect`, `AssertSessionHasErrors`, `AssertSessionMissing`, header
-  assertions, `CreateUser`, `ActingAs`, `AssertAuthenticated`, `AssertGuest`,
-  a separate test database and session directory, and `RefreshDatabase`.
+  assertions, `AssertEquals`, `CreateUser`, `ActingAs`, `AssertAuthenticated`,
+  `AssertGuest`, `FromIp`, `FreezeTime`, `Travel`, `TravelBack`, a separate test
+  database and session directory, and `RefreshDatabase`. Every test starts with
+  an empty rate limiter and the real clock, as a fresh Laravel app would.
   `sh tests/generators.sh` checks that generated models build and work, in a
   scratch copy of the app, and `sh tests/docker.sh` checks the Docker image.
 
@@ -361,6 +404,11 @@ and a 31-character limit on program names (which is why the maintenance
 middleware uses Laravel's older name, `CheckForMaintenanceMode`). The user list
 shows about 70 rows; past that it stops at a whole row and says it is
 incomplete.
+
+Rate limits count the address the connection comes from (`REMOTE_ADDR`). Behind
+a reverse proxy, or anything else that forwards connections, every guest has the
+same address and shares one limit. Two requests at the same moment can read the
+same count, so a burst may get a request or two past a limit.
 
 ## License
 

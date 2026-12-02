@@ -14,6 +14,9 @@
     *> The Cookie header, and X-CSRF-TOKEN for scripts that post
     05 REQ-COOKIES              PIC X(4096).
     05 REQ-CSRF-HEADER          PIC X(64).
+    *> $request->ip(): the client's address, from REMOTE_ADDR (behind
+    *> a proxy, the proxy's: TrustProxies is not ported)
+    05 REQ-IP                   PIC X(45).
     *> Filled in by the router: which controller program and action
     05 REQ-CONTROLLER           PIC X(31).
     05 REQ-ACTION               PIC X(31).

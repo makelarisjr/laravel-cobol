@@ -22,15 +22,20 @@ DATA DIVISION.
 WORKING-STORAGE SECTION.
 COPY "auth.cpy".
 COPY "model.cpy".
+COPY "session.cpy".
 01 WS-ID                        PIC X(256).
 LINKAGE SECTION.
 01 L-RESULT                     PIC X.
 PROCEDURE DIVISION USING L-RESULT.
     *> Look the user up once per request. A session naming a user who
-    *> has since been deleted is a guest's.
+    *> has since been deleted is a guest's. Asked before the session
+    *> has started (by a global middleware), the answer is "guest"
+    *> for now, and is not kept.
     IF AUTH-RESOLVED NOT = "Y"
-        MOVE "Y" TO AUTH-RESOLVED
         MOVE SPACES TO AUTH-ID AUTH-RECORD
+        IF SS-ACTIVE = "Y"
+            MOVE "Y" TO AUTH-RESOLVED
+        END-IF
         CALL "SessionGet" USING "login_web" WS-ID
         IF WS-ID NOT = SPACES
             INITIALIZE MODEL-CALL

@@ -10,6 +10,8 @@ storage/testing/*
 !storage/testing/.gitkeep
 storage/framework/sessions/*
 !storage/framework/sessions/.gitkeep
+storage/framework/cache/*
+!storage/framework/cache/.gitkeep
 storage/framework/down
 
 # Local settings stay local: pass them with `docker run -e`

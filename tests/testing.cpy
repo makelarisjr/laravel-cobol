@@ -13,3 +13,5 @@
     *> The cookie jar: "name=value" from the last Set-Cookie, sent
     *> with the next request, the way a browser would
     05 TS-COOKIE                PIC X(256).
+    *> The browser's address, REMOTE_ADDR (blank: 127.0.0.1)
+    05 TS-IP                    PIC X(45).

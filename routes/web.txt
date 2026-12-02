@@ -21,9 +21,12 @@ GET     /users/{id}/edit    UserController@edit                     auth
 PUT     /users/{id}         UserController@update                   auth
 DELETE  /users/{id}         UserController@destroy                  auth
 
-# routes/auth.php, as Laravel Breeze writes it
+# routes/auth.php, as Laravel Breeze writes it. Signing up is limited
+# to six a minute per address, as Breeze limits its e-mail
+# verification routes: each one costs a 64 MiB password hash.
+# (Logging in has its own limit, in the controller.)
 GET     /register           RegisteredUserController@create         guest
-POST    /register           RegisteredUserController@store          guest
+POST    /register           RegisteredUserController@store          guest throttle:6,1
 GET     /login              AuthenticatedSessionController@create   guest
 POST    /login              AuthenticatedSessionController@store    guest
 POST    /logout             AuthenticatedSessionController@destroy  auth

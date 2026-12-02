@@ -1,5 +1,6 @@
 # Global middleware, outermost first. Each one is a COBOL program
-# called with the request, the response and a phase ("before"/"after").
+# called with the request, the response, a phase ("before"/"after")
+# and its parameters: "throttle:60,1" hands ThrottleRequests "60,1".
 AddPoweredByHeader
 CheckForMaintenanceMode
 
@@ -9,8 +10,10 @@ CheckForMaintenanceMode
 StartSession
 VerifyCsrfToken
 
-# Names routes/web.txt can use, and the programs they stand for
-# (Laravel's middleware aliases). Both are in framework/Auth.cbl.
+# Names routes/web.txt (and the lists above) can use, and the programs
+# they stand for (Laravel's middleware aliases). auth and guest are in
+# framework/Auth.cbl, throttle in framework/RateLimiter.cbl.
 [aliases]
 auth            Authenticate
 guest           RedirectIfAuthenticated
+throttle        ThrottleRequests

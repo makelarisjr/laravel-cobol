@@ -1,6 +1,8 @@
 *> ===============================================================
 *> TestCase.cbl: Pest-style helpers.
-*>   It               start a test:  it('does something')
+*>   It               start a test:  it('does something'). Like a
+*>                    fresh Laravel app per test, it empties the
+*>                    rate limiter and puts the clock back.
 *>   Get, PostForm    send a request through the Kernel, in-process,
 *>                    with the session cookie, like a browser. PostForm
 *>                    adds the session's _token unless the body has
@@ -8,6 +10,7 @@
 *>   FollowRedirect   GET the Location of the last response
 *>   WithCookie       be another browser, holding this cookie
 *>   ResetSession     a fresh browser: forget and delete the session
+*>   FromIp           send the next requests from this address
 *>   AssertStatus     $response->assertStatus(200)
 *>   AssertRedirect   $response->assertRedirect('/path')
 *>   AssertSee        $response->assertSee('text')
@@ -15,6 +18,9 @@
 *>   AssertHeader     $response->assertHeader('Name', 'value')
 *>   AssertHeaderContains  a header with that name contains the text
 *>   AssertHeaderLacks     ...or does not
+*>   AssertHeaderMissing   $response->assertHeaderMissing('Name')
+*>   AssertEquals     $this->assertEquals(3, $attempts): as numbers if
+*>                    both are, else as text
 *>   AssertSessionHasErrors  $response->assertSessionHasErrors('field')
 *>   CreateUser       User::factory()->create([...]): a user with a
 *>                    hashed password; gives back the id
@@ -23,6 +29,9 @@
 *>   AssertGuest      $this->assertGuest()
 *>   AssertSessionMissing  $response->assertSessionMissing('key')
 *>   RefreshDatabase  empty every table
+*>   FreezeTime       $this->freezeTime()
+*>   Travel           $this->travel(61)->seconds()
+*>   TravelBack       $this->travelBack()
 *>   FinishTest       report the test that is running (✓ or ⨯)
 *> ===============================================================
 
@@ -31,10 +40,16 @@ PROGRAM-ID. It.
 DATA DIVISION.
 WORKING-STORAGE SECTION.
 COPY "testing.cpy".
+01 WS-ATTEMPTS                  PIC 9(9).
+01 WS-RESET-AT                  PIC 9(12).
+01 WS-SECONDS                   PIC 9(12).
 LINKAGE SECTION.
 01 L-DESCRIPTION                PIC X ANY LENGTH.
 PROCEDURE DIVISION USING L-DESCRIPTION.
     CALL "FinishTest"
+    CALL "RateLimiterStore" USING "flush" " " WS-ATTEMPTS WS-RESET-AT
+    CALL "Clock" USING "back" WS-SECONDS
+    MOVE SPACES TO TS-IP
     MOVE "Y" TO TS-IN-TEST
     MOVE L-DESCRIPTION TO TS-DESCRIPTION
     MOVE "N" TO TS-TEST-FAILED
@@ -93,6 +108,9 @@ COPY "response.cpy".
 PROCEDURE DIVISION USING HTTP-RESPONSE L-URI.
     CALL "MakeRequest" USING HTTP-REQUEST "GET" L-URI " "
     MOVE TS-COOKIE TO REQ-COOKIES
+    IF TS-IP NOT = SPACES
+        MOVE TS-IP TO REQ-IP
+    END-IF
     CALL "Kernel" USING HTTP-REQUEST HTTP-RESPONSE
     CALL "KeepCookies" USING HTTP-RESPONSE
     GOBACK.
@@ -121,6 +139,9 @@ PROCEDURE DIVISION USING HTTP-RESPONSE L-URI L-BODY.
     END-IF
     CALL "MakeRequest" USING HTTP-REQUEST "POST" L-URI WS-BODY
     MOVE TS-COOKIE TO REQ-COOKIES
+    IF TS-IP NOT = SPACES
+        MOVE TS-IP TO REQ-IP
+    END-IF
     CALL "Kernel" USING HTTP-REQUEST HTTP-RESPONSE
     CALL "KeepCookies" USING HTTP-RESPONSE
     GOBACK.
@@ -213,6 +234,20 @@ PROCEDURE DIVISION.
     MOVE SPACES TO TS-COOKIE
     GOBACK.
 END PROGRAM ResetSession.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. FromIp.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+LINKAGE SECTION.
+01 L-IP                         PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-IP.
+    *> $this->withServerVariables(['REMOTE_ADDR' => ...])
+    MOVE L-IP TO TS-IP
+    GOBACK.
+END PROGRAM FromIp.
 
 
 IDENTIFICATION DIVISION.
@@ -459,6 +494,75 @@ END PROGRAM AssertHeaderLacks.
 
 
 IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertHeaderMissing.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 I                            PIC 9(4) COMP.
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-NAME                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-NAME.
+    ADD 1 TO TS-ASSERTIONS
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > RES-HEADER-COUNT
+        IF FUNCTION UPPER-CASE(RES-HEADER-NAME(I))
+                = FUNCTION UPPER-CASE(L-NAME)
+            MOVE SPACES TO WS-MESSAGE
+            STRING "Did not expect header [" L-NAME "], got ["
+                   FUNCTION TRIM(RES-HEADER-VALUE(I)) "]."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+            CALL "RecordFailure" USING WS-MESSAGE
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    GOBACK.
+END PROGRAM AssertHeaderMissing.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertEquals.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-SAME                      PIC X.
+01 WS-EXPECTED                  PIC -(17)9.
+01 WS-ACTUAL                    PIC -(17)9.
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+01 L-EXPECTED                   PIC X ANY LENGTH.
+01 L-ACTUAL                     PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-EXPECTED L-ACTUAL.
+    ADD 1 TO TS-ASSERTIONS
+    MOVE SPACES TO WS-MESSAGE
+    IF FUNCTION TEST-NUMVAL(L-EXPECTED) = 0
+       AND FUNCTION TEST-NUMVAL(L-ACTUAL) = 0
+        *> "3" and a PIC 9(9) holding 000000003 are equal
+        MOVE FUNCTION NUMVAL(L-EXPECTED) TO WS-EXPECTED
+        MOVE FUNCTION NUMVAL(L-ACTUAL) TO WS-ACTUAL
+        IF WS-EXPECTED NOT = WS-ACTUAL
+            STRING "Expected [" FUNCTION TRIM(WS-EXPECTED) "] but got ["
+                   FUNCTION TRIM(WS-ACTUAL) "]."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        END-IF
+    ELSE
+        IF L-EXPECTED NOT = L-ACTUAL
+            STRING "Expected [" FUNCTION TRIM(L-EXPECTED) "] but got ["
+                   FUNCTION TRIM(L-ACTUAL) "]."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        END-IF
+    END-IF
+    IF WS-MESSAGE NOT = SPACES
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM AssertEquals.
+
+
+IDENTIFICATION DIVISION.
 PROGRAM-ID. AssertSessionHasErrors.
 DATA DIVISION.
 WORKING-STORAGE SECTION.
@@ -649,3 +753,41 @@ PROCEDURE DIVISION USING L-KEY.
     END-PERFORM
     GOBACK.
 END PROGRAM AssertSessionMissing.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. FreezeTime.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-SECONDS                   PIC 9(12).
+PROCEDURE DIVISION.
+    *> The clock stops until Travel moves it or the next test starts
+    CALL "Clock" USING "freeze" WS-SECONDS
+    GOBACK.
+END PROGRAM FreezeTime.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. Travel.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-SECONDS                   PIC 9(12).
+LINKAGE SECTION.
+01 L-SECONDS                    PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-SECONDS.
+    *> CALL "Travel" USING "61": a minute and a second from now
+    COMPUTE WS-SECONDS = FUNCTION NUMVAL(L-SECONDS)
+    CALL "Clock" USING "travel" WS-SECONDS
+    GOBACK.
+END PROGRAM Travel.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. TravelBack.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-SECONDS                   PIC 9(12).
+PROCEDURE DIVISION.
+    CALL "Clock" USING "back" WS-SECONDS
+    GOBACK.
+END PROGRAM TravelBack.

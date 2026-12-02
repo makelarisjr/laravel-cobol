@@ -8,8 +8,8 @@
 # Builds the image (which runs the feature tests), starts a
 # container on a free local port, and talks to it over HTTP the way
 # a browser would: pages, CSS, errors, registering, logging in and
-# out, a form with its CSRF token, maintenance mode, and data that
-# survives a restart. The container and its volume are removed at
+# out, a form with its CSRF token, rate limits, maintenance mode,
+# and data that survives a restart. The container and its volume are removed at
 # the end; the image is kept.
 # ===============================================================
 set -eu
@@ -175,6 +175,17 @@ fetch /login --data-urlencode "_token=$TOKEN" \
 expect_redirect "a wrong password is refused" /login \
     "These credentials do not match our records."
 
+# Breeze's login limiter: five tries per email and address. Each
+# request is its own CGI process, so the count is in a file.
+for _ in 1 2 3 4 5; do
+    fetch /login --data-urlencode "_token=$TOKEN" \
+        --data-urlencode "email=grace@example.com" --data-urlencode "password=guess"
+done
+fetch /login --data-urlencode "_token=$TOKEN" \
+    --data-urlencode "email=grace@example.com" --data-urlencode "password=guess"
+expect_redirect "after five wrong passwords, an email is locked out" /login \
+    "Too many login attempts. Please try again in"
+
 fetch /login --data-urlencode "_token=$TOKEN" \
     --data-urlencode "email=ada@example.com" --data-urlencode "password=correct horse"
 expect_redirect "the right one logs in" /dashboard "Ada Lovelace"
@@ -190,6 +201,34 @@ docker restart "$NAME" >/dev/null
 wait_until_up || abort "the container comes back after a restart"
 fetch /users
 expect "the login and the data survive a restart" 200 "grace@example.com"
+
+# A new browser, signing up again and again: throttle:6,1 answers
+# 429 by the seventh try (sooner if the minute holds earlier ones)
+JAR=$TMP/cookies-2
+HEADERS=$TMP/headers
+fetch /register
+take_token
+for _ in 1 2 3 4 5 6 7; do
+    fetch /register -D "$HEADERS" --data-urlencode "_token=$TOKEN" \
+        --data-urlencode "name="
+    [ "$STATUS" != 429 ] || break
+done
+if [ "$STATUS" = 429 ] && grep -qi '^Retry-After: [0-9]' "$HEADERS" \
+        && grep -qi '^X-RateLimit-Limit: 6' "$HEADERS"; then
+    pass "signing up more than six times a minute is a 429"
+else
+    fail "signing up more than six times a minute is a 429"
+    show "got $STATUS"; show "$(cat "$HEADERS")"
+fi
+
+counts=$(docker exec "$NAME" sh -c \
+    'ls storage/framework/cache | grep -c "^[0-9a-f]\{40\}$"' || true)
+if [ "${counts:-0}" -ge 2 ]; then
+    pass "the counts are files named by hashes in storage/framework/cache"
+else
+    fail "the counts are files named by hashes in storage/framework/cache"
+    show "$(docker exec "$NAME" ls -la storage/framework/cache 2>&1)"
+fi
 
 user=$(docker exec "$NAME" id -un)
 if [ "$user" = www-data ]; then

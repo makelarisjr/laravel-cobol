@@ -31,6 +31,9 @@ PROCEDURE DIVISION.
     *> sets BCRYPT_ROUNDS=4: the tests check logic, not hash strength
     SET ENVIRONMENT "ARGON_MEMORY" TO "1024"
     SET ENVIRONMENT "ARGON_TIME" TO "1"
+    *> ...and a cache in memory (CACHE_STORE=array), which It empties
+    *> before every test
+    SET ENVIRONMENT "CACHE_STORE" TO "array"
     MOVE 0 TO TS-PASSED TS-FAILED TS-ASSERTIONS
     MOVE "N" TO TS-IN-TEST
     OPEN INPUT SUITES-FILE

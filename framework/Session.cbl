@@ -243,7 +243,7 @@ EXPIRE-IF-IDLE.
     IF FUNCTION TEST-NUMVAL(WS-ENV-VALUE) = 0
         MOVE FUNCTION NUMVAL(WS-ENV-VALUE) TO WS-LIFETIME
     END-IF
-    CALL "SessionClock" USING WS-NOW
+    CALL "Clock" USING "now" WS-NOW
     MOVE 0 TO WS-LAST
     PERFORM VARYING I FROM 1 BY 1 UNTIL I > SS-COUNT
         IF SS-KEY(I) = "_last_activity"
@@ -303,7 +303,7 @@ PROCEDURE DIVISION USING HTTP-RESPONSE.
         END-IF
     END-PERFORM
     MOVE J TO SS-COUNT
-    CALL "SessionClock" USING WS-NOW
+    CALL "Clock" USING "now" WS-NOW
     CALL "SessionPut" USING "_last_activity" WS-NOW
     *> Saved (or failed): either way this request is done with it
     MOVE "N" TO SS-ACTIVE
@@ -362,26 +362,6 @@ PROCEDURE DIVISION USING L-ID L-PATH.
     END-STRING
     GOBACK.
 END PROGRAM SessionPath.
-
-
-IDENTIFICATION DIVISION.
-PROGRAM-ID. SessionClock.
-DATA DIVISION.
-WORKING-STORAGE SECTION.
-01 WS-NOW                       PIC X(21).
-LINKAGE SECTION.
-01 L-SECONDS                    PIC 9(12).
-PROCEDURE DIVISION USING L-SECONDS.
-    *> Seconds since 1601-01-01, local time: only ever compared with
-    *> itself, to measure how long a session has been idle
-    MOVE FUNCTION CURRENT-DATE TO WS-NOW
-    COMPUTE L-SECONDS =
-        FUNCTION INTEGER-OF-DATE(FUNCTION NUMVAL(WS-NOW(1:8))) * 86400
-        + FUNCTION NUMVAL(WS-NOW(9:2)) * 3600
-        + FUNCTION NUMVAL(WS-NOW(11:2)) * 60
-        + FUNCTION NUMVAL(WS-NOW(13:2))
-    GOBACK.
-END PROGRAM SessionClock.
 
 
 IDENTIFICATION DIVISION.

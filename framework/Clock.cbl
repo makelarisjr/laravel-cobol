@@ -1,0 +1,69 @@
+*> ===============================================================
+*> Clock.cbl: what time it is, as a Unix timestamp, and a way for
+*> tests to move it (Carbon::setTestNow(), $this->travel()).
+*>   CALL "Clock" USING "now" WS-SECONDS      now()->timestamp
+*>   CALL "Clock" USING "freeze" WS-SECONDS   $this->freezeTime()
+*>   CALL "Clock" USING "travel" WS-SECONDS   $this->travel(n)->seconds()
+*>   CALL "Clock" USING "back" WS-SECONDS     $this->travelBack()
+*> ===============================================================
+IDENTIFICATION DIVISION.
+PROGRAM-ID. Clock.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-FROZEN                    PIC X VALUE "N".
+01 WS-FROZEN-AT                 PIC 9(12) VALUE 0.
+01 WS-OFFSET                    PIC 9(12) VALUE 0.
+01 WS-NOW                       PIC X(21).
+01 WS-SECONDS                   PIC 9(12).
+01 WS-ZONE                      PIC 9(6).
+LINKAGE SECTION.
+01 L-OP                         PIC X ANY LENGTH.
+01 L-SECONDS                    PIC 9(12).
+PROCEDURE DIVISION USING L-OP L-SECONDS.
+    EVALUATE L-OP
+        WHEN "now"
+            IF WS-FROZEN = "Y"
+                MOVE WS-FROZEN-AT TO L-SECONDS
+            ELSE
+                PERFORM REAL-TIME
+                COMPUTE L-SECONDS = WS-SECONDS + WS-OFFSET
+            END-IF
+        WHEN "freeze"
+            PERFORM REAL-TIME
+            COMPUTE WS-FROZEN-AT = WS-SECONDS + WS-OFFSET
+            MOVE "Y" TO WS-FROZEN
+            MOVE WS-FROZEN-AT TO L-SECONDS
+        WHEN "travel"
+            IF WS-FROZEN = "Y"
+                ADD L-SECONDS TO WS-FROZEN-AT
+            ELSE
+                ADD L-SECONDS TO WS-OFFSET
+            END-IF
+        WHEN "back"
+            MOVE "N" TO WS-FROZEN
+            MOVE 0 TO WS-OFFSET WS-FROZEN-AT
+    END-EVALUATE
+    GOBACK.
+
+REAL-TIME.
+    *> CURRENT-DATE is local time plus its offset from UTC
+    *> ("20261202223015" ... "+0100"); a timestamp counts UTC seconds
+    *> since 1970-01-01
+    MOVE FUNCTION CURRENT-DATE TO WS-NOW
+    COMPUTE WS-SECONDS =
+        (FUNCTION INTEGER-OF-DATE(FUNCTION NUMVAL(WS-NOW(1:8)))
+         - FUNCTION INTEGER-OF-DATE(19700101)) * 86400
+        + FUNCTION NUMVAL(WS-NOW(9:2)) * 3600
+        + FUNCTION NUMVAL(WS-NOW(11:2)) * 60
+        + FUNCTION NUMVAL(WS-NOW(13:2))
+    IF (WS-NOW(17:1) = "+" OR WS-NOW(17:1) = "-")
+       AND WS-NOW(18:4) IS NUMERIC
+        COMPUTE WS-ZONE = FUNCTION NUMVAL(WS-NOW(18:2)) * 3600
+                        + FUNCTION NUMVAL(WS-NOW(20:2)) * 60
+        IF WS-NOW(17:1) = "+"
+            SUBTRACT WS-ZONE FROM WS-SECONDS
+        ELSE
+            ADD WS-ZONE TO WS-SECONDS
+        END-IF
+    END-IF.
+END PROGRAM Clock.

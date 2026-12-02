@@ -157,6 +157,84 @@ PROCEDURE DIVISION.
     CALL "AssertRedirect" USING HTTP-RESPONSE "/users"
     CALL "Get" USING HTTP-RESPONSE "/dashboard"
     CALL "AssertRedirect" USING HTTP-RESPONSE "/login"
+
+    *> Breeze's LoginRequest: RateLimiter::tooManyAttempts($key, 5)
+    CALL "It" USING "locks an email out for a minute after five wrong passwords"
+    CALL "ResetSession"
+    CALL "FreezeTime"
+    CALL "Get" USING HTTP-RESPONSE "/login"
+    *> The email counts in any case: the key is lower-cased
+    PERFORM 3 TIMES
+        CALL "PostForm" USING HTTP-RESPONSE "/login"
+            "email=test%40example.com&password=wrong-password"
+    END-PERFORM
+    PERFORM 2 TIMES
+        CALL "PostForm" USING HTTP-RESPONSE "/login"
+            "email=TEST%40Example.com&password=wrong-password"
+    END-PERFORM
+    CALL "FollowRedirect" USING HTTP-RESPONSE
+    CALL "AssertSee" USING HTTP-RESPONSE
+        "These credentials do not match our records."
+    *> Now even the right password is refused, and not checked
+    CALL "PostForm" USING HTTP-RESPONSE "/login"
+        "email=test%40example.com&password=password"
+    CALL "AssertRedirect" USING HTTP-RESPONSE "/login"
+    CALL "AssertGuest"
+    CALL "AssertSessionHasErrors" USING "email"
+    CALL "FollowRedirect" USING HTTP-RESPONSE
+    CALL "AssertSee" USING HTTP-RESPONSE
+        "Too many login attempts. Please try again in 60 seconds."
+    CALL "Travel" USING "50"
+    CALL "PostForm" USING HTTP-RESPONSE "/login"
+        "email=test%40example.com&password=password"
+    CALL "AssertGuest"
+    CALL "FollowRedirect" USING HTTP-RESPONSE
+    CALL "AssertSee" USING HTTP-RESPONSE
+        "Too many login attempts. Please try again in 10 seconds."
+    CALL "Travel" USING "10"
+    CALL "PostForm" USING HTTP-RESPONSE "/login"
+        "email=test%40example.com&password=password"
+    CALL "AssertRedirect" USING HTTP-RESPONSE "/dashboard"
+    CALL "AssertAuthenticated"
+
+    CALL "It" USING "locks out that email from that address only"
+    CALL "ResetSession"
+    CALL "Get" USING HTTP-RESPONSE "/login"
+    PERFORM 5 TIMES
+        CALL "PostForm" USING HTTP-RESPONSE "/login"
+            "email=test%40example.com&password=wrong-password"
+    END-PERFORM
+    CALL "PostForm" USING HTTP-RESPONSE "/login"
+        "email=nobody%40example.com&password=password"
+    CALL "FollowRedirect" USING HTTP-RESPONSE
+    CALL "AssertSee" USING HTTP-RESPONSE
+        "These credentials do not match our records."
+    CALL "FromIp" USING "10.0.0.2"
+    CALL "PostForm" USING HTTP-RESPONSE "/login"
+        "email=test%40example.com&password=password"
+    CALL "AssertRedirect" USING HTTP-RESPONSE "/dashboard"
+    CALL "AssertAuthenticated"
+
+    CALL "It" USING "starts counting again after a successful login"
+    CALL "ResetSession"
+    CALL "Get" USING HTTP-RESPONSE "/login"
+    PERFORM 4 TIMES
+        CALL "PostForm" USING HTTP-RESPONSE "/login"
+            "email=test%40example.com&password=wrong-password"
+    END-PERFORM
+    CALL "PostForm" USING HTTP-RESPONSE "/login"
+        "email=test%40example.com&password=password"
+    CALL "AssertAuthenticated"
+    CALL "PostForm" USING HTTP-RESPONSE "/logout" " "
+    CALL "AssertGuest"
+    CALL "Get" USING HTTP-RESPONSE "/login"
+    PERFORM 4 TIMES
+        CALL "PostForm" USING HTTP-RESPONSE "/login"
+            "email=test%40example.com&password=wrong-password"
+    END-PERFORM
+    CALL "PostForm" USING HTTP-RESPONSE "/login"
+        "email=test%40example.com&password=password"
+    CALL "AssertRedirect" USING HTTP-RESPONSE "/dashboard"
     CALL "ResetSession"
     GOBACK.
 END PROGRAM AuthenticationTest.

@@ -1,0 +1,16 @@
+# Not needed to build: git, CI, and anything built or stored locally
+.git
+.github
+build
+artisan
+public/index.cgi
+storage/database/*
+!storage/database/.gitkeep
+storage/testing/*
+!storage/testing/.gitkeep
+storage/framework/sessions/*
+!storage/framework/sessions/.gitkeep
+storage/framework/down
+
+# Local settings stay local: pass them with `docker run -e`
+.env

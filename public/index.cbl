@@ -10,7 +10,15 @@ DATA DIVISION.
 WORKING-STORAGE SECTION.
 COPY "request.cpy".
 COPY "response.cpy".
+01 WS-FILE-INFO                 PIC X(16).
 PROCEDURE DIVISION.
+    *> Apache and lighttpd start a CGI program in its own directory,
+    *> public/. The rest of the app is one level up, as Laravel's
+    *> public/index.php finds it with __DIR__.'/../'.
+    CALL "CBL_CHECK_FILE_EXIST" USING "routes/web.txt" WS-FILE-INFO
+    IF RETURN-CODE NOT = 0
+        CALL "CBL_CHANGE_DIR" USING ".."
+    END-IF
     CALL "CaptureRequest" USING HTTP-REQUEST
     CALL "Kernel" USING HTTP-REQUEST HTTP-RESPONSE
     CALL "SendResponse" USING HTTP-RESPONSE

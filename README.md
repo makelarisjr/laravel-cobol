@@ -25,6 +25,26 @@ If you built an earlier version, run `./artisan migrate:fresh` once: the users
 table has new columns (role, newsletter, bio, updated_at), and the old file is
 refused with a message saying so.
 
+## Docker
+
+```sh
+docker build -t laravel-cobol .
+docker run -p 8080:8080 -v laravel-cobol-storage:/app/storage laravel-cobol
+```
+
+The image is Debian 13 with GnuCOBOL's runtime and lighttpd
+([`docker/lighttpd.conf`](docker/lighttpd.conf)). lighttpd serves the files in
+`public/` and hands every other URL to `public/index.cgi`. The build runs the
+tests, so a failing test stops it. The container runs as `www-data` and creates
+any missing table when it starts.
+
+- **Data** lives in `/app/storage` (tables, sessions, the maintenance flag): keep
+  it on a volume. A bind-mounted directory must be writable by `www-data`
+  (uid 33).
+- **Settings** come from `docker run -e`: `APP_NAME`, `SESSION_LIFETIME`, and
+  any other `APP_*`, `DB_*` or `SESSION_*` variable reaches the app.
+- **Artisan** works inside the container: `docker exec <container> ./artisan down`.
+
 ## How a request flows
 
 ```
@@ -45,7 +65,10 @@ even without a CSRF token, and a 404 or 405 doesn't start a session.
 
 The app speaks CGI, the way PHP itself started out. `./artisan serve` runs a small
 Python bridge (`bootstrap/serve.py`) for local use. In production, put
-`public/index.cgi` behind Apache, lighttpd, or nginx with fcgiwrap.
+`public/index.cgi` behind Apache, lighttpd, or nginx with fcgiwrap, as the
+Docker image does with lighttpd. Web servers start a CGI program in its own
+directory, so the front controller moves up to the app's root first, the way
+Laravel's `public/index.php` finds the app in `__DIR__.'/../'`.
 
 ## Where things live
 

@@ -1,0 +1,2 @@
+# Models whose tables `./artisan migrate` creates, in order.
+User

@@ -1,0 +1,76 @@
+*> ===============================================================
+*> TestRunner: runs every suite in tests/Feature (the Makefile lists
+*> them in build/test-suites.txt) and prints a Pest-style report.
+*> Exit code 1 if anything failed.
+*> ===============================================================
+IDENTIFICATION DIVISION.
+PROGRAM-ID. TestRunner.
+ENVIRONMENT DIVISION.
+INPUT-OUTPUT SECTION.
+FILE-CONTROL.
+    SELECT SUITES-FILE ASSIGN TO "build/test-suites.txt"
+        ORGANIZATION LINE SEQUENTIAL
+        FILE STATUS WS-FS.
+DATA DIVISION.
+FILE SECTION.
+FD SUITES-FILE.
+01 SUITE-LINE                   PIC X(80).
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-FS                        PIC XX.
+01 WS-SUITE                     PIC X(31).
+01 WS-PASSED-EDIT               PIC Z(3)9.
+01 WS-FAILED-EDIT               PIC Z(3)9.
+01 WS-ASSERTIONS-EDIT           PIC Z(5)9.
+PROCEDURE DIVISION.
+    *> Like phpunit.xml: the tests get a database and sessions of
+    *> their own
+    SET ENVIRONMENT "DB_PATH" TO "storage/testing"
+    SET ENVIRONMENT "SESSION_PATH" TO "storage/testing"
+    MOVE 0 TO TS-PASSED TS-FAILED TS-ASSERTIONS
+    MOVE "N" TO TS-IN-TEST
+    OPEN INPUT SUITES-FILE
+    IF WS-FS NOT = "00"
+        DISPLAY "   ERROR  build/test-suites.txt is missing. Run make."
+        MOVE 1 TO RETURN-CODE
+        STOP RUN
+    END-IF
+    PERFORM UNTIL EXIT
+        READ SUITES-FILE
+            AT END EXIT PERFORM
+        END-READ
+        IF SUITE-LINE = SPACES
+            EXIT PERFORM CYCLE
+        END-IF
+        MOVE FUNCTION TRIM(SUITE-LINE) TO WS-SUITE
+        DISPLAY " "
+        DISPLAY "   " FUNCTION TRIM(WS-SUITE)
+        CALL WS-SUITE
+            ON EXCEPTION
+                DISPLAY "  " X"E2A8AF" " could not load " FUNCTION TRIM(WS-SUITE)
+                ADD 1 TO TS-FAILED
+        END-CALL
+        CALL "FinishTest"
+    END-PERFORM
+    CLOSE SUITES-FILE
+    *> Leave no session file behind
+    CALL "ResetSession"
+
+    MOVE TS-PASSED TO WS-PASSED-EDIT
+    MOVE TS-FAILED TO WS-FAILED-EDIT
+    MOVE TS-ASSERTIONS TO WS-ASSERTIONS-EDIT
+    DISPLAY " "
+    IF TS-FAILED > 0
+        DISPLAY "  Tests:    " FUNCTION TRIM(WS-FAILED-EDIT) " failed, "
+                FUNCTION TRIM(WS-PASSED-EDIT) " passed ("
+                FUNCTION TRIM(WS-ASSERTIONS-EDIT) " assertions)"
+        DISPLAY " "
+        MOVE 1 TO RETURN-CODE
+    ELSE
+        DISPLAY "  Tests:    " FUNCTION TRIM(WS-PASSED-EDIT) " passed ("
+                FUNCTION TRIM(WS-ASSERTIONS-EDIT) " assertions)"
+        DISPLAY " "
+        MOVE 0 TO RETURN-CODE
+    END-IF
+    STOP RUN.
+END PROGRAM TestRunner.

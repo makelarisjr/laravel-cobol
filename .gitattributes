@@ -1,0 +1,5 @@
+* text=auto eol=lf
+
+# GitHub's syntax highlighting and language stats
+*.blade.html linguist-language=Blade
+public/css/welcome.css linguist-vendored

@@ -1,0 +1,16 @@
+# Build output: run `make` to recreate
+/build/
+/artisan
+/public/index.cgi
+
+# Local settings: copy .env.example to .env
+/.env
+
+# Runtime data
+/storage/database/*
+!/storage/database/.gitkeep
+/storage/testing/*
+!/storage/testing/.gitkeep
+/storage/framework/down
+/storage/framework/sessions/*
+!/storage/framework/sessions/.gitkeep

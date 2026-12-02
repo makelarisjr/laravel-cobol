@@ -1,0 +1,18 @@
+# routes/web.txt: the COBOL routes/web.php
+#
+#   METHOD  URI                 CONTROLLER@ACTION
+#
+# Matched top to bottom, so /users/create must come before /users/{id}.
+# A controller with no @action is called with the action "__invoke".
+# HTML forms send PUT and DELETE as a POST with @method('PUT').
+
+GET     /                   HomeController@index
+
+# Route::resource('users', UserController::class)
+GET     /users              UserController@index
+GET     /users/create       UserController@create
+POST    /users              UserController@store
+GET     /users/{id}         UserController@show
+GET     /users/{id}/edit    UserController@edit
+PUT     /users/{id}         UserController@update
+DELETE  /users/{id}         UserController@destroy

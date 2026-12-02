@@ -1,0 +1,206 @@
+# Laravel COBOL
+
+Laravel, ported to COBOL (GnuCOBOL 3.2).
+
+It has routing, middleware, controllers, Blade templates, sessions, CSRF
+protection, forms with validation and old input, a model stored in an indexed
+file, an `artisan` command line and Pest-style tests. The home page is Laravel
+13's welcome page, rendered by COBOL.
+
+## Quick start
+
+```sh
+brew install gnucobol     # GnuCOBOL 3.2 (Ubuntu 26.04, Debian 13: apt install gnucobol3)
+cp .env.example .env      # optional: every setting has a default
+make                      # builds public/index.cgi, ./artisan, build/run-tests
+./artisan migrate         # creates storage/database/users.dat
+./artisan serve           # http://127.0.0.1:8000 (needs python3)
+./artisan test            # 33 feature tests
+```
+
+It needs GnuCOBOL 3.2 built with indexed-file support (Homebrew's and Debian's
+are). Ubuntu 24.04 only packages 3.1.2. CI runs the tests on macOS and Linux.
+
+If you built an earlier version, run `./artisan migrate:fresh` once: the users
+table has new columns (role, newsletter, bio, updated_at), and the old file is
+refused with a message saying so.
+
+## How a request flows
+
+```
+web server ──CGI──▶ public/index.cgi              (FrontController)
+                      CaptureRequest              env vars + stdin → HTTP-REQUEST,
+                                                  _method=PUT on a POST → PUT
+                      Kernel
+                        global middleware         bootstrap/middleware.txt, outermost first
+                        Router                    routes/web.txt → "UserController@update"
+                        [web] middleware          StartSession, VerifyCsrfToken
+                        CALL "UserController"     the name is data, resolved at run time
+                        middleware "after"        innermost first; the session is saved
+                      SendResponse                HTTP-RESPONSE → stdout
+```
+
+As in Laravel, routing comes before the `web` group: an unknown URL is a 404
+even without a CSRF token, and a 404 or 405 doesn't start a session.
+
+The app speaks CGI, the way PHP itself started out. `./artisan serve` runs a small
+Python bridge (`bootstrap/serve.py`) for local use. In production, put
+`public/index.cgi` behind Apache, lighttpd, or nginx with fcgiwrap.
+
+## Where things live
+
+| Laravel                              | Here                                                   |
+|--------------------------------------|--------------------------------------------------------|
+| `routes/web.php`                     | `routes/web.txt`                                       |
+| `app/Http/Controllers/*.php`         | `app/Http/Controllers/*.cbl`, one program per controller |
+| `app/Http/Middleware`, `bootstrap/app.php` | `app/Http/Middleware/*.cbl`, `bootstrap/middleware.txt` (`[web]` starts the web group) |
+| `app/Models/User.php` + migration    | `app/Models/User.cbl` + `user.cpy` (the record layout is the schema) |
+| `resources/views/*.blade.php`        | `resources/views/*.blade.html`                         |
+| `storage/framework/sessions`         | `storage/framework/sessions` (the file driver)         |
+| `vendor/laravel/framework`           | `framework/`                                           |
+| `.env`, `env()`                      | `.env`, `CALL "Env"`                                   |
+| `php artisan`                        | `./artisan`                                            |
+| `tests/Feature`, Pest                | `tests/Feature/*Test.cbl`, `tests/TestCase.cbl`        |
+
+## Adding a page
+
+```sh
+./artisan make:controller HelloController
+echo "GET     /hello          HelloController@index" >> routes/web.txt
+make
+```
+
+A controller is a COBOL program that receives the request and the response and
+branches on the action:
+
+```cobol
+PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE.
+    EVALUATE REQ-ACTION
+        WHEN "show"
+            CALL "RouteParam" USING HTTP-REQUEST "id" WS-ID
+            ...
+            CALL "ViewSet" USING VIEW-DATA "user.name" USER-NAME
+            CALL "View" USING "users.show" VIEW-DATA HTTP-RESPONSE
+    END-EVALUATE
+```
+
+## Forms
+
+`UserController` is a full `Route::resource`: index, create, store, show, edit,
+update and destroy. A store or update follows Laravel's post/redirect/get pattern:
+
+```cobol
+STORE-ACTION.
+    CALL "Rule" USING VALIDATION "name" "required|string|max:40"
+    CALL "Rule" USING VALIDATION "role" "required|in:member,editor,admin"
+    ...
+    CALL "ValidateRequest" USING HTTP-REQUEST VALIDATION
+    IF VAL-ERROR-COUNT > 0
+        *> the errors and old input are flashed to the session
+        CALL "RedirectBack" USING HTTP-RESPONSE
+        EXIT PARAGRAPH
+    END-IF
+    ...create the user...
+    CALL "SessionFlash" USING "status" "User created."
+    CALL "Redirect" USING HTTP-RESPONSE WS-URL.
+```
+
+and the form is ordinary Blade:
+
+```blade
+<form method="POST" action="/users/{{ $user->id }}">
+    @csrf
+    @method('PUT')
+    @include('users._form')
+</form>
+```
+
+```blade
+<input name="email" value="{{ old('email', $user->email) }}">
+@error('email') <p class="error">{{ $message }}</p> @enderror
+
+<option value="admin" @selected(old('role', $user->role) == 'admin')>Admin</option>
+
+<input type="hidden" name="newsletter" value="0">
+<input type="checkbox" name="newsletter" value="1"
+       @checked(old('newsletter', $user->newsletter) == '1')>
+```
+
+## What was ported
+
+- **Routing**: `{id}` parameters, first match wins, 404, and 405 when the path exists
+  for another method. `route:list` prints the table the way Laravel does.
+- **Middleware**: global middleware runs in onion order, then the `web` group for
+  matched routes. Each middleware is called twice, once per phase, instead of
+  receiving a `$next` closure. A "before" phase can answer early, and the
+  middleware outside it still runs on the way out.
+- **Sessions**: the file driver, a 40-character random id from `/dev/urandom` in
+  an `HttpOnly`, `SameSite=Lax` cookie, `SESSION_LIFETIME` (minutes idle),
+  `SESSION_COOKIE` and `SESSION_PATH` settings. An unknown or expired id is
+  replaced, never adopted. `session('key')` in templates, `SessionGet`,
+  `SessionPut`, `SessionForget`, `SessionDestroy` in controllers.
+- **Flash data**: `SessionFlash` values survive exactly one more request.
+  Validation flashes the errors and old input; `RedirectBack` uses the last
+  page visited (`_previous.url`), and only ever a local path.
+- **CSRF**: `VerifyCsrfToken` checks every request but GET, HEAD and OPTIONS
+  against the session's token, from the `_token` field or an `X-CSRF-TOKEN`
+  header, comparing in constant time. A missing or wrong token gets 419 Page
+  Expired.
+- **Method spoofing**: `_method=PUT`, `PATCH` or `DELETE` on a POST.
+- **Templates**: `{{ }}` (HTML-escaped), `{!! !!}`, `{{-- comments --}}`, `@@`,
+  `@extends`, `@section`, `@yield`, `@include`, `@if/@else/@endif`,
+  `@error`, `@csrf`, `@method`, `@checked`, `@selected`, `@disabled`; `old()`
+  with a default, `session()`, `csrf_token()`, `$errors->any()`,
+  `$errors->first('field')`, `$errors->has('field')`, `$user->name`, and
+  comparisons with `==`, `!=`, `===`, `!==` and `!`. An `@` inside an email
+  address is left alone. Each row of a list is rendered from a partial, since
+  there are no closures for `@foreach`.
+- **Validation**: `required`, `nullable`, `string`, `email`, `min`, `max`,
+  `numeric`, `boolean`, `in:a,b,c`, `unique:table,column[,ignore_id]`.
+  Laravel's messages. Old input never includes `_token`, `_method` or
+  password fields.
+- **Models**: `find`, `where`, `exists`, `create`, `update`, `delete`, cursors.
+  Email is a unique alternate key of the indexed file, so the file itself refuses
+  duplicates, on create and on update.
+- **Artisan**: `route:list`, `make:controller`, `migrate`, `migrate:fresh`,
+  `down`, `up`, `serve`, `test`.
+- **Testing**: in-process `Get`/`Post` calls through the Kernel with a cookie jar,
+  the CSRF token added to posts automatically, `FollowRedirect`,
+  `AssertRedirect`, `AssertSessionHasErrors`, header assertions, a separate test
+  database and session directory, and `RefreshDatabase`.
+
+## COBOL-specific safeguards
+
+COBOL truncates silently: moving 300 characters into a 256-character field just
+drops the rest. The framework guards against that wherever user input arrives:
+
+- Form values that overflow their buffer are flagged, and validation rejects them.
+  They are never accepted in truncated form.
+- A request body or query string larger than its buffer, or with more than 32
+  fields, gets a 413 response. A cookie header that is too long gets a 431.
+- `/users/1000000001` returns 404 rather than being cut to 9 digits and loading
+  user 1.
+- A session that would outgrow its table, or a value too long to store, gives a
+  500 error instead of losing data.
+- Templates that outgrow the response buffer give a 500 error instead of half a page.
+- Line breaks are stripped from header values, so a header can't forge more headers.
+- `-debug` builds stop with an error on an out-of-range subscript instead of
+  corrupting memory.
+
+## Limits
+
+Fixed limits to be aware of: 32 form fields, 256 characters per field, 96
+session values of up to 256 characters, 64 KB responses, 4 KB of cookies,
+templates up to 128 KB, 4,096 lines and 8,192 characters per line, and a
+31-character limit on program names (which is why the maintenance middleware uses
+Laravel's older name, `CheckForMaintenanceMode`). The user list shows about 70
+rows; past that it stops at a whole row and says it is incomplete.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The welcome page and its stylesheet are adapted
+from Laravel and Tailwind CSS, both MIT; see
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+Laravel and the Laravel logo are trademarks of Laravel Holdings Inc. This is an
+independent project, not affiliated with or endorsed by Laravel.

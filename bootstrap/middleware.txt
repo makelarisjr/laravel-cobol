@@ -1,0 +1,10 @@
+# Global middleware, outermost first. Each one is a COBOL program
+# called with the request, the response and a phase ("before"/"after").
+AddPoweredByHeader
+CheckForMaintenanceMode
+
+# The web group: runs only for requests that matched a route, around
+# the controller (Laravel's "web" middleware group).
+[web]
+StartSession
+VerifyCsrfToken

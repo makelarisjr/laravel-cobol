@@ -1,0 +1,14 @@
+@extends('layouts.app')
+
+@section('title', 'Edit user')
+
+@section('content')
+<p><a href="/users/{{ $user->id }}">← {{ $user->name }}</a></p>
+<h1>Edit user</h1>
+<form method="POST" action="/users/{{ $user->id }}" novalidate>
+    @csrf
+    @method('PUT')
+@include('users._form')
+    <button type="submit">Save changes</button>
+</form>
+@endsection

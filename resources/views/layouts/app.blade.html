@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>@yield('title', 'Home') · {{ $app_name }}</title>
+    <link rel="preconnect" href="https://fonts.bunny.net">
+    <link href="https://fonts.bunny.net/css?family=instrument-sans:400,500,600" rel="stylesheet">
+    <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+    <header>
+        <a class="brand" href="/">{{ $app_name }}</a>
+        <nav><a href="/users">Users</a><a href="/users/create">New user</a></nav>
+    </header>
+    <main>
+@if(session('status'))
+        <div class="flash" role="status">{{ session('status') }}</div>
+@endif
+@yield('content')
+    </main>
+    <footer>Compiled with GnuCOBOL. Served over CGI.</footer>
+</body>
+</html>

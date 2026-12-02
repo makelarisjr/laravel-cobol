@@ -1,0 +1,35 @@
+@extends('layouts.app')
+
+@section('title', 'User')
+
+@section('content')
+<p><a href="/users">← All users</a></p>
+<div class="title-row">
+    <h1>{{ $user->name }}</h1>
+    <a class="button" href="/users/{{ $user->id }}/edit">Edit</a>
+</div>
+<dl>
+    <dt>ID</dt><dd>{{ $user->id }}</dd>
+    <dt>Email</dt><dd>{{ $user->email }}</dd>
+    <dt>Role</dt><dd class="capitalize">{{ $user->role }}</dd>
+    <dt>Newsletter</dt>
+@if($user->newsletter == '1')
+    <dd>Subscribed</dd>
+@else
+    <dd>Not subscribed</dd>
+@endif
+    <dt>Bio</dt>
+@if($user->bio)
+    <dd class="bio">{{ $user->bio }}</dd>
+@else
+    <dd class="muted">None yet</dd>
+@endif
+    <dt>Created</dt><dd>{{ $user->created_at }}</dd>
+    <dt>Updated</dt><dd>{{ $user->updated_at }}</dd>
+</dl>
+<form method="POST" action="/users/{{ $user->id }}" class="inline" onsubmit="return confirm('Delete this user?')">
+    @csrf
+    @method('DELETE')
+    <button type="submit" class="danger">Delete user</button>
+</form>
+@endsection

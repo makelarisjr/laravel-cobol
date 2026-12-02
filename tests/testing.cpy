@@ -1,0 +1,15 @@
+*> ---------------------------------------------------------------
+*> TEST-STATE: shared by every test program. EXTERNAL means one
+*> copy for the whole run, whichever program declares it.
+*> ---------------------------------------------------------------
+01 TEST-STATE EXTERNAL.
+    05 TS-PASSED                PIC 9(4).
+    05 TS-FAILED                PIC 9(4).
+    05 TS-ASSERTIONS            PIC 9(6).
+    05 TS-IN-TEST               PIC X.
+    05 TS-DESCRIPTION           PIC X(120).
+    05 TS-TEST-FAILED           PIC X.
+    05 TS-FAILURE               PIC X(300).
+    *> The cookie jar: "name=value" from the last Set-Cookie, sent
+    *> with the next request, the way a browser would
+    05 TS-COOKIE                PIC X(256).

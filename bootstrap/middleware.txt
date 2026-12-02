@@ -8,3 +8,9 @@ CheckForMaintenanceMode
 [web]
 StartSession
 VerifyCsrfToken
+
+# Names routes/web.txt can use, and the programs they stand for
+# (Laravel's middleware aliases). Both are in framework/Auth.cbl.
+[aliases]
+auth            Authenticate
+guest           RedirectIfAuthenticated

@@ -6,7 +6,7 @@
 *>                              by the file itself, like a unique index)
 *> Called with a MODEL-CALL (see framework/copybooks/model.cpy):
 *>   find, where, exists, create, update, delete, first/next/close,
-*>   migrate, fresh
+*>   migrate, fresh, and get (one column of a row, for Auth.cbl)
 *> ===============================================================
 IDENTIFICATION DIVISION.
 PROGRAM-ID. User.
@@ -57,6 +57,8 @@ PROCEDURE DIVISION USING MODEL-CALL.
             PERFORM UPDATE-RECORD
         WHEN "delete"
             PERFORM DELETE-RECORD
+        WHEN "get"
+            PERFORM GET-COLUMN
         WHEN "first"
             PERFORM CURSOR-FIRST
         WHEN "next"
@@ -218,6 +220,11 @@ UPDATE-RECORD.
     MOVE "N" TO MC-FOUND
     MOVE NEW-USER-NAME TO DB-USER-NAME
     MOVE NEW-USER-EMAIL TO DB-USER-EMAIL
+    *> A blank password means "keep it": the users page edits a
+    *> profile and never sees the hash
+    IF NEW-USER-PASSWORD NOT = SPACES
+        MOVE NEW-USER-PASSWORD TO DB-USER-PASSWORD
+    END-IF
     MOVE NEW-USER-ROLE TO DB-USER-ROLE
     MOVE NEW-USER-NEWSLETTER TO DB-USER-NEWSLETTER
     MOVE NEW-USER-BIO TO DB-USER-BIO
@@ -251,6 +258,41 @@ DELETE-RECORD.
                 DELIMITED BY SIZE INTO MC-ERROR
             END-STRING
     END-DELETE.
+
+GET-COLUMN.
+    *> $user->email: MC-RECORD is a row, MC-FIELD a column name,
+    *> MC-VALUE gets its value. No file access.
+    MOVE MC-RECORD TO NEW-USER-RECORD
+    MOVE SPACES TO MC-VALUE
+    MOVE "Y" TO MC-FOUND
+    EVALUATE MC-FIELD
+        WHEN "id"
+            MOVE NEW-USER-ID TO WS-ID-EDIT
+            MOVE FUNCTION TRIM(WS-ID-EDIT) TO MC-VALUE
+        WHEN "name"
+            MOVE NEW-USER-NAME TO MC-VALUE
+        WHEN "email"
+            MOVE NEW-USER-EMAIL TO MC-VALUE
+        WHEN "password"
+            MOVE NEW-USER-PASSWORD TO MC-VALUE
+        WHEN "role"
+            MOVE NEW-USER-ROLE TO MC-VALUE
+        WHEN "newsletter"
+            MOVE NEW-USER-NEWSLETTER TO MC-VALUE
+        WHEN "bio"
+            MOVE NEW-USER-BIO TO MC-VALUE
+        WHEN "created_at"
+            MOVE NEW-USER-CREATED-AT TO MC-VALUE
+        WHEN "updated_at"
+            MOVE NEW-USER-UPDATED-AT TO MC-VALUE
+        WHEN OTHER
+            MOVE "N" TO MC-FOUND
+            STRING "Column [" DELIMITED BY SIZE
+                   MC-FIELD DELIMITED BY SPACE
+                   "] is not in the users table." DELIMITED BY SIZE
+                INTO MC-ERROR
+            END-STRING
+    END-EVALUATE.
 
 TIMESTAMP-NOW.
     MOVE FUNCTION CURRENT-DATE TO WS-NOW

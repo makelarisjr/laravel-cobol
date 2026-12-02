@@ -17,6 +17,8 @@
     *> Filled in by the router: which controller program and action
     05 REQ-CONTROLLER           PIC X(31).
     05 REQ-ACTION               PIC X(31).
+    *> ...and the route's own middleware, e.g. "auth"
+    05 REQ-MIDDLEWARE           PIC X(64).
     *> Query-string and form fields, trimmed like Laravel's TrimStrings
     05 REQ-INPUT-COUNT          PIC 9(4) COMP.
     05 REQ-INPUT OCCURS 32 TIMES.

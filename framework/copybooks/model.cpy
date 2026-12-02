@@ -2,6 +2,8 @@
 *> MODEL-CALL: the one interface every model program answers.
 *>   MC-OP     find | where | exists | create | update | delete
 *>             | first | next | close | migrate | fresh
+*>             | get (MC-FIELD of the row in MC-RECORD -> MC-VALUE;
+*>               only the User model has it, for auth()->user())
 *>   MC-FIELD  column for where/exists, e.g. "email"
 *>   MC-VALUE  the value to look up (or the id for find/delete)
 *>   MC-ID     the primary key of the row found, as text

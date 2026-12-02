@@ -12,12 +12,15 @@
 *>   old('email')  old('role', $user->role)  session('status')
 *>   csrf_token()  $errors->any()  $errors->first('email')
 *>   $errors->has('email')  $message (inside @error)
+*>   auth()->check()  auth()->guest()  auth()->id()
+*>   auth()->user()->name (any column but the password)
 *> Conditions (@if, @checked, @selected, @disabled)
 *>   expr   !expr   expr == expr   expr != expr
 *> Block directives, each on a line of its own
 *>   @extends('layouts.app')  @section('x') ... @endsection
 *>   @section('title', 'Text')  @include('users._form')
 *>   @if(cond) @else @endif   @error('field') ... @enderror
+*>   @auth @else @endauth   @guest @else @endguest
 *> Inline directives, anywhere in a line
 *>   @yield('x')  @yield('x', 'default')  @csrf  @method('PUT')
 *>   @checked(cond)  @selected(cond)  @disabled(cond)
@@ -210,6 +213,8 @@ COPY "session.cpy".
 01 WS-CMP-LEN                   PIC 9(8) COMP.
 01 WS-ENV-VALUE                 PIC X(256).
 01 WS-ERROR-TEXT                PIC X(256).
+01 WS-AUTH-CHECK                PIC X.
+01 WS-AUTH-FIELD                PIC X(32).
 01 I                            PIC 9(8) COMP.
 01 J                            PIC 9(8) COMP.
 LINKAGE SECTION.
@@ -429,6 +434,15 @@ RENDER-LINE.
             PERFORM FROM-SESSION
             PERFORM TRUTHY
             PERFORM PUSH-CONDITION
+        WHEN "auth"
+        WHEN "guest"
+            *> @auth is @if(auth()->check()); @guest the opposite
+            CALL "AuthCheck" USING WS-AUTH-CHECK
+            MOVE WS-AUTH-CHECK TO WS-RESULT
+            IF WS-DIRECTIVE = "guest"
+                PERFORM FLIP-RESULT
+            END-IF
+            PERFORM PUSH-CONDITION
         WHEN "else"
             IF WS-DEPTH > 0
                 IF WS-CONDITION(WS-DEPTH) = "Y"
@@ -440,6 +454,8 @@ RENDER-LINE.
             PERFORM RECOMPUTE-ACTIVE
         WHEN "endif"
         WHEN "enderror"
+        WHEN "endauth"
+        WHEN "endguest"
             IF WS-DEPTH > 0
                 SUBTRACT 1 FROM WS-DEPTH
             END-IF
@@ -1013,6 +1029,8 @@ RESOLVE-SIMPLE.
         WHEN WS-EXPR-TMP(1:12) = "csrf_token()"
             MOVE "_token" TO WS-KEY
             PERFORM FROM-SESSION
+        WHEN WS-EXPR-TMP(1:8) = "auth()->"
+            PERFORM FROM-AUTH
         WHEN WS-EXPR-TMP(1:14) = "$errors->any()"
             *> The validator flashes the error count as "errors"
             MOVE "errors" TO WS-KEY
@@ -1045,6 +1063,47 @@ RESOLVE-SIMPLE.
                 END-IF
             END-IF
     END-EVALUATE.
+
+FROM-AUTH.
+    *> auth()->check(), ->guest(), ->id(), ->user(), ->user()->column.
+    *> A guest has no columns: those are unset, like null in PHP.
+    CALL "AuthCheck" USING WS-AUTH-CHECK
+    EVALUATE TRUE
+        WHEN WS-EXPR-TMP(1:WS-EXPR-LEN) = "auth()->check()"
+          OR WS-EXPR-TMP(1:WS-EXPR-LEN) = "auth()->user()"
+            IF WS-AUTH-CHECK = "Y"
+                MOVE "Y" TO WS-VAL-FOUND
+                MOVE 1 TO WS-VAL-LEN
+                MOVE "1" TO WS-VAL(1:1)
+            END-IF
+        WHEN WS-EXPR-TMP(1:WS-EXPR-LEN) = "auth()->guest()"
+            IF WS-AUTH-CHECK = "N"
+                MOVE "Y" TO WS-VAL-FOUND
+                MOVE 1 TO WS-VAL-LEN
+                MOVE "1" TO WS-VAL(1:1)
+            END-IF
+        WHEN WS-EXPR-TMP(1:WS-EXPR-LEN) = "auth()->id()"
+            IF WS-AUTH-CHECK = "Y"
+                CALL "AuthId" USING WS-VAL(1:32)
+                PERFORM FOUND-AUTH-VALUE
+            END-IF
+        WHEN WS-EXPR-TMP(1:16) = "auth()->user()->"
+         AND WS-EXPR-LEN > 16
+         AND WS-EXPR-LEN - 16 <= LENGTH OF WS-AUTH-FIELD
+            IF WS-AUTH-CHECK = "Y"
+                MOVE WS-EXPR-TMP(17:WS-EXPR-LEN - 16) TO WS-AUTH-FIELD
+                CALL "AuthUser" USING WS-AUTH-FIELD WS-VAL(1:256)
+                PERFORM FOUND-AUTH-VALUE
+            END-IF
+    END-EVALUATE.
+
+FOUND-AUTH-VALUE.
+    MOVE "Y" TO WS-VAL-FOUND
+    MOVE 0 TO WS-VAL-LEN
+    IF WS-VAL(1:256) NOT = SPACES
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-VAL(1:256) TRAILING))
+            TO WS-VAL-LEN
+    END-IF.
 
 ERROR-FOR-ARG.
     PERFORM QUOTED-ARG

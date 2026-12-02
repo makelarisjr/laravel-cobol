@@ -1,0 +1,266 @@
+*> ===============================================================
+*> Auth.cbl: Laravel's session guard and its two middleware.
+*>   AuthCheck        auth()->check(): "Y" or "N"
+*>   AuthId           auth()->id()
+*>   AuthUser         auth()->user()->name: one column of the user
+*>   AuthAttempt      Auth::attempt(['email' => ..., 'password' => ...])
+*>   AuthLogin        Auth::login($user)
+*>   AuthLogout       Auth::logout()
+*>   Authenticate     the "auth" middleware: guests go to /login
+*>   RedirectIfAuthenticated
+*>                    the "guest" middleware: users go to /dashboard
+*>
+*> Being logged in is one session value, "login_web", holding the
+*> user's id (Laravel's key is login_web_<hash of the guard class>).
+*> Users come from the User model (config/auth.php's provider) and
+*> its email column; passwords are checked with Hash.cbl.
+*> ===============================================================
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AuthCheck.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "auth.cpy".
+COPY "model.cpy".
+01 WS-ID                        PIC X(256).
+LINKAGE SECTION.
+01 L-RESULT                     PIC X.
+PROCEDURE DIVISION USING L-RESULT.
+    *> Look the user up once per request. A session naming a user who
+    *> has since been deleted is a guest's.
+    IF AUTH-RESOLVED NOT = "Y"
+        MOVE "Y" TO AUTH-RESOLVED
+        MOVE SPACES TO AUTH-ID AUTH-RECORD
+        CALL "SessionGet" USING "login_web" WS-ID
+        IF WS-ID NOT = SPACES
+            INITIALIZE MODEL-CALL
+            MOVE "find" TO MC-OP
+            MOVE WS-ID TO MC-VALUE
+            CALL "User" USING MODEL-CALL
+            IF MC-WAS-FOUND
+                MOVE MC-ID TO AUTH-ID
+                MOVE MC-RECORD TO AUTH-RECORD
+            END-IF
+        END-IF
+    END-IF
+    IF AUTH-ID = SPACES
+        MOVE "N" TO L-RESULT
+    ELSE
+        MOVE "Y" TO L-RESULT
+    END-IF
+    GOBACK.
+END PROGRAM AuthCheck.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AuthId.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "auth.cpy".
+01 WS-CHECK                     PIC X.
+LINKAGE SECTION.
+01 L-ID                         PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-ID.
+    CALL "AuthCheck" USING WS-CHECK
+    MOVE AUTH-ID TO L-ID
+    GOBACK.
+END PROGRAM AuthId.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AuthUser.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "auth.cpy".
+COPY "model.cpy".
+01 WS-CHECK                     PIC X.
+LINKAGE SECTION.
+01 L-FIELD                      PIC X ANY LENGTH.
+01 L-VALUE                      PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-FIELD L-VALUE.
+    *> auth()->user()->name: the model reads its own row, so the
+    *> framework never needs to know the users table's layout
+    MOVE SPACES TO L-VALUE
+    CALL "AuthCheck" USING WS-CHECK
+    IF WS-CHECK = "N"
+        GOBACK
+    END-IF
+    INITIALIZE MODEL-CALL
+    MOVE "get" TO MC-OP
+    MOVE L-FIELD TO MC-FIELD
+    MOVE AUTH-RECORD TO MC-RECORD
+    CALL "User" USING MODEL-CALL
+    *> Never the password's hash, even if a view asks for it
+    IF MC-FIELD NOT = "password"
+        MOVE MC-VALUE TO L-VALUE
+    END-IF
+    GOBACK.
+END PROGRAM AuthUser.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AuthAttempt.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "model.cpy".
+01 WS-HASH                      PIC X(128).
+01 WS-MATCHES                   PIC X.
+01 WS-ID                        PIC X(32).
+LINKAGE SECTION.
+01 L-EMAIL                      PIC X ANY LENGTH.
+01 L-PASSWORD                   PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-EMAIL L-PASSWORD.
+    *> RETURN-CODE 0: logged in. 1: no such user, or the wrong
+    *> password (the caller must not say which). 2: could not check.
+    INITIALIZE MODEL-CALL
+    MOVE "where" TO MC-OP
+    MOVE "email" TO MC-FIELD
+    MOVE L-EMAIL TO MC-VALUE
+    CALL "User" USING MODEL-CALL
+    IF MC-ERROR NOT = SPACES
+        MOVE 2 TO RETURN-CODE
+        GOBACK
+    END-IF
+    MOVE "N" TO WS-MATCHES
+    IF MC-WAS-FOUND
+        MOVE MC-ID TO WS-ID
+        MOVE "get" TO MC-OP
+        MOVE "password" TO MC-FIELD
+        CALL "User" USING MODEL-CALL
+        MOVE MC-VALUE TO WS-HASH
+    ELSE
+        MOVE SPACES TO WS-HASH
+    END-IF
+    IF WS-HASH = SPACES
+        *> No user, or one without a password: hash anyway, so a
+        *> failed login takes as long either way and its timing does
+        *> not tell anyone which emails have accounts
+        CALL "HashMake" USING L-PASSWORD WS-HASH
+        MOVE 1 TO RETURN-CODE
+        GOBACK
+    END-IF
+    CALL "HashCheck" USING L-PASSWORD WS-HASH WS-MATCHES
+    IF RETURN-CODE NOT = 0
+        MOVE 2 TO RETURN-CODE
+        GOBACK
+    END-IF
+    IF WS-MATCHES NOT = "Y"
+        MOVE 1 TO RETURN-CODE
+        GOBACK
+    END-IF
+    CALL "AuthLogin" USING WS-ID
+    IF RETURN-CODE NOT = 0
+        MOVE 2 TO RETURN-CODE
+    END-IF
+    GOBACK.
+END PROGRAM AuthAttempt.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AuthLogin.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "auth.cpy".
+LINKAGE SECTION.
+01 L-ID                         PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-ID.
+    *> A new session id first (session fixation), then remember who
+    *> this is. The user is looked up again when next asked for.
+    CALL "SessionRegenerate"
+    IF RETURN-CODE NOT = 0
+        GOBACK
+    END-IF
+    CALL "SessionPut" USING "login_web" L-ID
+    MOVE "N" TO AUTH-RESOLVED
+    MOVE 0 TO RETURN-CODE
+    GOBACK.
+END PROGRAM AuthLogin.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AuthLogout.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "auth.cpy".
+PROCEDURE DIVISION.
+    *> Auth::logout(). The controller then invalidates the session
+    *> and regenerates the CSRF token, as Breeze's does.
+    CALL "SessionForget" USING "login_web"
+    MOVE "Y" TO AUTH-RESOLVED
+    MOVE SPACES TO AUTH-ID AUTH-RECORD
+    GOBACK.
+END PROGRAM AuthLogout.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. Authenticate.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-CHECK                     PIC X.
+01 WS-URL                       PIC X(2400).
+01 WS-URL-LEN                   PIC 9(8) COMP.
+LINKAGE SECTION.
+COPY "request.cpy".
+COPY "response.cpy".
+01 L-PHASE                      PIC X(8).
+PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE L-PHASE.
+    *> The "auth" middleware: a guest is sent to log in, and to the
+    *> page they wanted afterwards (redirect()->guest(), url.intended)
+    IF L-PHASE NOT = "before"
+        GOBACK
+    END-IF
+    CALL "AuthCheck" USING WS-CHECK
+    IF WS-CHECK = "Y"
+        GOBACK
+    END-IF
+    IF REQ-METHOD = "GET"
+        PERFORM REMEMBER-INTENDED-URL
+    END-IF
+    CALL "Redirect" USING HTTP-RESPONSE "/login"
+    MOVE "Y" TO RES-HALTED
+    GOBACK.
+
+REMEMBER-INTENDED-URL.
+    *> Only a local path that fits whole. "//host/x" would send the
+    *> browser to another site after login, so it is not kept.
+    MOVE SPACES TO WS-URL
+    IF REQ-QUERY = SPACES
+        MOVE REQ-PATH TO WS-URL
+    ELSE
+        STRING FUNCTION TRIM(REQ-PATH) "?" FUNCTION TRIM(REQ-QUERY)
+            DELIMITED BY SIZE INTO WS-URL
+        END-STRING
+    END-IF
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-URL TRAILING)) TO WS-URL-LEN
+    CALL "SessionForget" USING "url.intended"
+    IF WS-URL-LEN > 0 AND WS-URL-LEN <= 256
+        IF WS-URL(1:1) = "/" AND WS-URL(2:1) NOT = "/"
+                             AND WS-URL(2:1) NOT = "\"
+            CALL "SessionPut" USING "url.intended" WS-URL(1:WS-URL-LEN)
+        END-IF
+    END-IF.
+END PROGRAM Authenticate.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. RedirectIfAuthenticated.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-CHECK                     PIC X.
+LINKAGE SECTION.
+COPY "request.cpy".
+COPY "response.cpy".
+01 L-PHASE                      PIC X(8).
+PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE L-PHASE.
+    *> The "guest" middleware: the login and register pages are for
+    *> guests; someone already logged in goes to their dashboard
+    IF L-PHASE NOT = "before"
+        GOBACK
+    END-IF
+    CALL "AuthCheck" USING WS-CHECK
+    IF WS-CHECK = "Y"
+        CALL "Redirect" USING HTTP-RESPONSE "/dashboard"
+        MOVE "Y" TO RES-HALTED
+    END-IF
+    GOBACK.
+END PROGRAM RedirectIfAuthenticated.

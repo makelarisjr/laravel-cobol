@@ -12,6 +12,7 @@
 *>   Respond          response('plain text')
 *>   Redirect         redirect('/path')
 *>   RedirectBack     redirect()->back()
+*>   RedirectIntended redirect()->intended('/dashboard')
 *>   Abort            abort(404, 'message')
 *>   StatusText       404 -> "Not Found"
 *>   SendResponse     write the response as CGI output
@@ -429,6 +430,27 @@ PROCEDURE DIVISION USING HTTP-RESPONSE.
     CALL "Redirect" USING HTTP-RESPONSE WS-URL
     GOBACK.
 END PROGRAM RedirectBack.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. RedirectIntended.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-URL                       PIC X(256).
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-DEFAULT                    PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-DEFAULT.
+    *> After login: the page the "auth" middleware turned the user
+    *> away from, if there was one, else the default. Used once.
+    CALL "SessionGet" USING "url.intended" WS-URL
+    CALL "SessionForget" USING "url.intended"
+    IF WS-URL(1:1) NOT = "/" OR WS-URL(2:1) = "/" OR WS-URL(2:1) = "\"
+        MOVE L-DEFAULT TO WS-URL
+    END-IF
+    CALL "Redirect" USING HTTP-RESPONSE WS-URL
+    GOBACK.
+END PROGRAM RedirectIntended.
 
 
 IDENTIFICATION DIVISION.

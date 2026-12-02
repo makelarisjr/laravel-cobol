@@ -11,7 +11,15 @@
 <body>
     <header>
         <a class="brand" href="/">{{ $app_name }}</a>
-        <nav><a href="/users">Users</a><a href="/users/create">New user</a></nav>
+        <nav>
+@auth
+            <a href="/dashboard">Dashboard</a><a href="/users">Users</a>
+            <span class="muted">{{ auth()->user()->name }}</span>
+            <form method="POST" action="/logout" class="inline">@csrf<button type="submit" class="link">Log out</button></form>
+@else
+            <a href="/login">Log in</a><a href="/register">Register</a>
+@endauth
+        </nav>
     </header>
     <main>
 @if(session('status'))

@@ -7,9 +7,10 @@
 #
 # Builds the image (which runs the feature tests), starts a
 # container on a free local port, and talks to it over HTTP the way
-# a browser would: pages, CSS, a form with its CSRF token, errors,
-# maintenance mode, and data that survives a restart. The container
-# and its volume are removed at the end; the image is kept.
+# a browser would: pages, CSS, errors, registering, logging in and
+# out, a form with its CSRF token, maintenance mode, and data that
+# survives a restart. The container and its volume are removed at
+# the end; the image is kept.
 # ===============================================================
 set -eu
 
@@ -80,6 +81,24 @@ expect() {
     fi
 }
 
+# expect_redirect DESCRIPTION PATH [TEXT]: the last response was a
+# 302 to PATH, and (given TEXT) the page there says TEXT
+expect_redirect() {
+    if [ "$STATUS" != 302 ] || [ "${LOCATION#"$URL"}" != "$2" ]; then
+        fail "$1"; show "expected 302 to $2, got $STATUS $LOCATION"
+    elif [ $# -ge 3 ]; then
+        fetch "$2"
+        expect "$1" 200 "$3"
+    else
+        pass "$1"
+    fi
+}
+
+# take_token: the CSRF token from the form just fetched
+take_token() {
+    TOKEN=$(sed -n 's/.*name="_token" value="\([^"]*\)".*/\1/p' "$BODY" | head -n 1)
+}
+
 printf '   Docker\n'
 
 if out=$(docker build -t "$IMAGE" "$ROOT" 2>&1); then
@@ -118,31 +137,47 @@ expect "POST to a GET route is a 405" 405
 fetch /users -d 'name=Ada'
 expect "a form without its CSRF token is a 419" 419
 
-fetch /users/create
-expect "the create form renders" 200 'name="_token"'
-TOKEN=$(sed -n 's/.*name="_token" value="\([^"]*\)".*/\1/p' "$BODY" | head -n 1)
+fetch /users
+expect_redirect "guests are sent to the login page" /login
 
-fetch /users --data-urlencode "_token=$TOKEN" --data-urlencode "name=" \
-    --data-urlencode "email=not-an-email" --data-urlencode "role=admin"
-if [ "$STATUS" = 302 ] && [ "${LOCATION#"$URL"}" = /users/create ]; then
-    fetch /users/create
-    expect "an invalid form goes back with its errors" 200 \
-        "Please fix the errors below."
-else
-    fail "an invalid form goes back with its errors"
-    show "expected 302 to /users/create, got $STATUS $LOCATION"
-fi
+fetch /register
+expect "the registration form renders" 200 'name="_token"'
+take_token
+
+fetch /register --data-urlencode "_token=$TOKEN" \
+    --data-urlencode "name=Ada Lovelace" --data-urlencode "email=ada@example.com" \
+    --data-urlencode "password=correct horse" \
+    --data-urlencode "password_confirmation=correct hose"
+expect_redirect "an invalid form goes back with its errors" /register \
+    "The password field confirmation does not match."
+
+fetch /register --data-urlencode "_token=$TOKEN" \
+    --data-urlencode "name=Ada Lovelace" --data-urlencode "email=ada@example.com" \
+    --data-urlencode "password=correct horse" \
+    --data-urlencode "password_confirmation=correct horse"
+expect_redirect "registering hashes the password and logs in" /dashboard \
+    "You're logged in!"
 
 fetch /users --data-urlencode "_token=$TOKEN" \
-    --data-urlencode "name=Ada Lovelace" \
-    --data-urlencode "email=ada@example.com" --data-urlencode "role=admin"
-if [ "$STATUS" = 302 ] && [ "${LOCATION#"$URL"}" = /users/1 ]; then
-    fetch /users/1
-    expect "a valid form creates the user" 200 "User created."
-else
-    fail "a valid form creates the user"
-    show "expected 302 to /users/1, got $STATUS $LOCATION"
-fi
+    --data-urlencode "name=Grace Hopper" \
+    --data-urlencode "email=grace@example.com" --data-urlencode "role=admin"
+expect_redirect "a logged-in user can create users" /users/2 "User created."
+
+fetch /logout --data-urlencode "_token=$TOKEN"
+expect_redirect "logging out goes home" /
+fetch /dashboard
+expect_redirect "...and the dashboard wants a login again" /login
+
+fetch /login
+take_token
+fetch /login --data-urlencode "_token=$TOKEN" \
+    --data-urlencode "email=ada@example.com" --data-urlencode "password=wrong horse"
+expect_redirect "a wrong password is refused" /login \
+    "These credentials do not match our records."
+
+fetch /login --data-urlencode "_token=$TOKEN" \
+    --data-urlencode "email=ada@example.com" --data-urlencode "password=correct horse"
+expect_redirect "the right one logs in" /dashboard "Ada Lovelace"
 
 docker exec "$NAME" ./artisan down >/dev/null 2>&1
 fetch /
@@ -154,7 +189,7 @@ expect "artisan up brings it back" 200
 docker restart "$NAME" >/dev/null
 wait_until_up || abort "the container comes back after a restart"
 fetch /users
-expect "data survives a restart" 200 "ada@example.com"
+expect "the login and the data survive a restart" 200 "grace@example.com"
 
 user=$(docker exec "$NAME" id -un)
 if [ "$user" = www-data ]; then

@@ -4,8 +4,9 @@
 *>   global middleware, "before" phases (outermost first)
 *>     -> Router (404 / 405 here)
 *>       -> [web] group "before" phases: sessions, CSRF
-*>         -> controller
-*>       -> [web] group "after" phases (innermost first)
+*>         -> the route's own middleware: auth, guest
+*>           -> controller
+*>         -> ...and back out, "after" phases, innermost first
 *>   global middleware, "after" phases (innermost first)
 *>
 *> As in Laravel, the web group only runs for a request that matched
@@ -38,6 +39,19 @@ WORKING-STORAGE SECTION.
 01 WS-WEB-COUNT                 PIC 9(4) COMP VALUE 0.
 01 WS-WEB-LIST.
     05 WS-WEB                   PIC X(31) OCCURS 16 TIMES.
+*> [aliases]: "auth" -> Authenticate, as in Laravel's middleware aliases
+01 WS-ALIAS-COUNT               PIC 9(4) COMP VALUE 0.
+01 WS-ALIAS-LIST.
+    05 WS-ALIAS OCCURS 16 TIMES.
+        10 WS-ALIAS-NAME        PIC X(31).
+        10 WS-ALIAS-PROGRAM     PIC X(31).
+*> The onion around a controller: the web group, then the route's own
+01 WS-ROUTE-COUNT               PIC 9(4) COMP.
+01 WS-ROUTE-LIST.
+    05 WS-ROUTE-MW              PIC X(31) OCCURS 24 TIMES.
+01 WS-NAME                      PIC X(64).
+01 WS-PTR                       PIC 9(4) COMP.
+01 J                            PIC S9(4) COMP.
 01 WS-LINE                      PIC X(256).
 01 WS-RAN                       PIC S9(4) COMP.
 01 WS-WEB-RAN                   PIC S9(4) COMP.
@@ -47,6 +61,7 @@ WORKING-STORAGE SECTION.
 01 WS-ROUTE-STATUS              PIC 9(3).
 01 WS-MESSAGE                   PIC X(160).
 01 WS-HAS-CONTENT-TYPE          PIC X.
+COPY "auth.cpy".
 LINKAGE SECTION.
 COPY "request.cpy".
 COPY "response.cpy".
@@ -56,6 +71,9 @@ PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE.
     END-IF
     INITIALIZE HTTP-RESPONSE
     MOVE 200 TO RES-STATUS
+    *> A new request: nobody is known to be logged in until its
+    *> session says so
+    INITIALIZE AUTH-STATE
 
     *> On the way in: "before" phases, outermost first
     MOVE "before" TO WS-PHASE
@@ -111,15 +129,23 @@ DISPATCH-TO-ROUTE.
     END-EVALUATE.
 
 RUN-WEB-GROUP.
-    *> The same onion again, around the controller
+    *> The same onion again, around the controller: the web group
+    *> first, then the route's own middleware, so "auth" can read
+    *> the session that StartSession has loaded
+    MOVE 0 TO WS-ROUTE-COUNT
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > WS-WEB-COUNT
+        ADD 1 TO WS-ROUTE-COUNT
+        MOVE WS-WEB(I) TO WS-ROUTE-MW(WS-ROUTE-COUNT)
+    END-PERFORM
+    PERFORM ADD-ROUTE-MIDDLEWARE
     MOVE "before" TO WS-PHASE
     MOVE 0 TO WS-WEB-RAN
     PERFORM VARYING I FROM 1 BY 1
-            UNTIL I > WS-WEB-COUNT OR RES-IS-HALTED
+            UNTIL I > WS-ROUTE-COUNT OR RES-IS-HALTED
         MOVE I TO WS-WEB-RAN
-        CALL WS-WEB(I) USING HTTP-REQUEST HTTP-RESPONSE WS-PHASE
+        CALL WS-ROUTE-MW(I) USING HTTP-REQUEST HTTP-RESPONSE WS-PHASE
             ON EXCEPTION
-                MOVE WS-WEB(I) TO WS-MISSING
+                MOVE WS-ROUTE-MW(I) TO WS-MISSING
                 PERFORM MISSING-MIDDLEWARE
         END-CALL
     END-PERFORM
@@ -130,10 +156,36 @@ RUN-WEB-GROUP.
     END-IF
     MOVE "after" TO WS-PHASE
     PERFORM VARYING I FROM WS-WEB-RAN BY -1 UNTIL I < 1
-        CALL WS-WEB(I) USING HTTP-REQUEST HTTP-RESPONSE WS-PHASE
+        CALL WS-ROUTE-MW(I) USING HTTP-REQUEST HTTP-RESPONSE WS-PHASE
             ON EXCEPTION
                 CONTINUE
         END-CALL
+    END-PERFORM.
+
+ADD-ROUTE-MIDDLEWARE.
+    *> "auth guest" -> each name, through the aliases. A name that is
+    *> not an alias is taken as the program's own name.
+    MOVE 1 TO WS-PTR
+    PERFORM UNTIL WS-PTR > LENGTH OF REQ-MIDDLEWARE
+        MOVE SPACES TO WS-NAME
+        UNSTRING REQ-MIDDLEWARE DELIMITED BY ALL SPACES
+            INTO WS-NAME
+            WITH POINTER WS-PTR
+        END-UNSTRING
+        IF WS-NAME = SPACES
+            EXIT PERFORM
+        END-IF
+        IF WS-ROUTE-COUNT >= 24
+            EXIT PERFORM
+        END-IF
+        ADD 1 TO WS-ROUTE-COUNT
+        MOVE WS-NAME TO WS-ROUTE-MW(WS-ROUTE-COUNT)
+        PERFORM VARYING J FROM 1 BY 1 UNTIL J > WS-ALIAS-COUNT
+            IF WS-ALIAS-NAME(J) = WS-NAME
+                MOVE WS-ALIAS-PROGRAM(J) TO WS-ROUTE-MW(WS-ROUTE-COUNT)
+                EXIT PERFORM
+            END-IF
+        END-PERFORM
     END-PERFORM.
 
 CALL-CONTROLLER.
@@ -173,7 +225,8 @@ DEFAULT-CONTENT-TYPE.
     END-IF.
 
 LOAD-MIDDLEWARE.
-    *> Global middleware first; a "[web]" line starts the web group
+    *> Global middleware first; a "[web]" line starts the web group,
+    *> "[aliases]" the names routes can use
     MOVE "Y" TO WS-LOADED
     MOVE "G" TO WS-GROUP
     OPEN INPUT MIDDLEWARE-FILE
@@ -187,6 +240,21 @@ LOAD-MIDDLEWARE.
         END-IF
         IF WS-LINE = "[web]"
             MOVE "W" TO WS-GROUP
+            EXIT PERFORM CYCLE
+        END-IF
+        IF WS-LINE = "[aliases]"
+            MOVE "A" TO WS-GROUP
+            EXIT PERFORM CYCLE
+        END-IF
+        IF WS-GROUP = "A"
+            *> "auth  Authenticate"
+            IF WS-ALIAS-COUNT < 16
+                ADD 1 TO WS-ALIAS-COUNT
+                UNSTRING WS-LINE DELIMITED BY ALL SPACES
+                    INTO WS-ALIAS-NAME(WS-ALIAS-COUNT)
+                         WS-ALIAS-PROGRAM(WS-ALIAS-COUNT)
+                END-UNSTRING
+            END-IF
             EXIT PERFORM CYCLE
         END-IF
         IF WS-GROUP = "W"

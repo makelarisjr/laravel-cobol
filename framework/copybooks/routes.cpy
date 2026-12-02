@@ -9,3 +9,5 @@
         10 RT-URI               PIC X(128).
         10 RT-CONTROLLER        PIC X(31).
         10 RT-ACTION            PIC X(31).
+        *> Middleware aliases after the action, e.g. "auth"
+        10 RT-MIDDLEWARE        PIC X(64).

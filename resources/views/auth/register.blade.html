@@ -1,0 +1,29 @@
+@extends('layouts.app')
+
+@section('title', 'Register')
+
+@section('content')
+<h1>Register</h1>
+<form method="POST" action="/register" novalidate>
+    @csrf
+    <label for="name">Name</label>
+    <input id="name" name="name" value="{{ old('name') }}" maxlength="40" autofocus autocomplete="name">
+@error('name')
+    <p class="error">{{ $message }}</p>
+@enderror
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" value="{{ old('email') }}" maxlength="80" autocomplete="username">
+@error('email')
+    <p class="error">{{ $message }}</p>
+@enderror
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="new-password">
+@error('password')
+    <p class="error">{{ $message }}</p>
+@enderror
+    <label for="password_confirmation">Confirm password</label>
+    <input id="password_confirmation" name="password_confirmation" type="password" autocomplete="new-password">
+    <button type="submit">Register</button>
+</form>
+<p class="muted">Already registered? <a href="/login">Log in</a></p>
+@endsection

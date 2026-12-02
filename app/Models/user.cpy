@@ -8,6 +8,9 @@
     05 USER-ID                  PIC 9(9).
     05 USER-NAME                PIC X(40).
     05 USER-EMAIL               PIC X(80).
+    *> The Argon2id hash (framework/Hash.cbl), never the password.
+    *> Blank for a user made on the users page: they cannot log in.
+    05 USER-PASSWORD            PIC X(128).
     *> member | editor | admin
     05 USER-ROLE                PIC X(10).
     *> "1" subscribed, "0" not

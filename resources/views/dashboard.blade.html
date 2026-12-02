@@ -1,0 +1,9 @@
+@extends('layouts.app')
+
+@section('title', 'Dashboard')
+
+@section('content')
+<h1>Dashboard</h1>
+<p>You're logged in!</p>
+<p class="muted">Signed in as {{ auth()->user()->name }} ({{ auth()->user()->email }}). <a href="/users">See all users</a>.</p>
+@endsection

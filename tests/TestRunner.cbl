@@ -27,6 +27,10 @@ PROCEDURE DIVISION.
     *> their own
     SET ENVIRONMENT "DB_PATH" TO "storage/testing"
     SET ENVIRONMENT "SESSION_PATH" TO "storage/testing"
+    *> ...and cheap password hashes (1 MiB, one pass), as phpunit.xml
+    *> sets BCRYPT_ROUNDS=4: the tests check logic, not hash strength
+    SET ENVIRONMENT "ARGON_MEMORY" TO "1024"
+    SET ENVIRONMENT "ARGON_TIME" TO "1"
     MOVE 0 TO TS-PASSED TS-FAILED TS-ASSERTIONS
     MOVE "N" TO TS-IN-TEST
     OPEN INPUT SUITES-FILE

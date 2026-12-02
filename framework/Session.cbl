@@ -9,7 +9,10 @@
 *>   SessionFlash      session()->flash('key', 'value'): this request
 *>                     and the next one only
 *>   SessionForget     session()->forget('key')
-*>   SessionDestroy    session()->invalidate(): delete it entirely
+*>   SessionRegenerate session()->regenerate(): a new id, same data
+*>   SessionInvalidate session()->invalidate(): no data, a new id
+*>   SessionRegenerateToken  session()->regenerateToken()
+*>   SessionDestroy    delete it entirely and end it (tests use this)
 *>   RandomHex         40 hex characters from /dev/urandom
 *>
 *> The cookie carries only the session id. The data stays on the
@@ -492,6 +495,73 @@ PROCEDURE DIVISION USING L-KEY.
     END-PERFORM
     GOBACK.
 END PROGRAM SessionForget.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. SessionRegenerate.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "session.cpy".
+01 WS-NEW-ID                    PIC X(40).
+01 WS-FILE-PATH                 PIC X(512).
+PROCEDURE DIVISION.
+    *> $request->session()->regenerate(): the same data under a new
+    *> id, so an id someone saw (or planted) before login is worthless
+    *> after it. The old file goes now; the new one is written when
+    *> the response goes out, with a cookie naming it.
+    IF SS-ACTIVE NOT = "Y"
+        MOVE 1 TO RETURN-CODE
+        GOBACK
+    END-IF
+    CALL "RandomHex" USING WS-NEW-ID
+    IF RETURN-CODE NOT = 0
+        GOBACK
+    END-IF
+    IF SS-ID NOT = SPACES
+        CALL "SessionPath" USING SS-ID WS-FILE-PATH
+        CALL "CBL_DELETE_FILE" USING WS-FILE-PATH
+    END-IF
+    MOVE WS-NEW-ID TO SS-ID
+    MOVE 0 TO RETURN-CODE
+    GOBACK.
+END PROGRAM SessionRegenerate.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. SessionInvalidate.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "session.cpy".
+PROCEDURE DIVISION.
+    *> $request->session()->invalidate(): forget everything, CSRF token
+    *> included, and carry on under a new id
+    IF SS-ACTIVE NOT = "Y"
+        MOVE 1 TO RETURN-CODE
+        GOBACK
+    END-IF
+    MOVE 0 TO SS-COUNT
+    MOVE "N" TO SS-FULL
+    CALL "SessionRegenerate"
+    GOBACK.
+END PROGRAM SessionInvalidate.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. SessionRegenerateToken.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-TOKEN                     PIC X(40).
+PROCEDURE DIVISION.
+    *> $request->session()->regenerateToken(): forms rendered before
+    *> this point stop working (419), as they should after a logout
+    CALL "RandomHex" USING WS-TOKEN
+    IF RETURN-CODE NOT = 0
+        GOBACK
+    END-IF
+    CALL "SessionPut" USING "_token" WS-TOKEN
+    MOVE 0 TO RETURN-CODE
+    GOBACK.
+END PROGRAM SessionRegenerateToken.
 
 
 IDENTIFICATION DIVISION.

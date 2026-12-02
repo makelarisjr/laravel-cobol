@@ -1,18 +1,29 @@
 # routes/web.txt: the COBOL routes/web.php
 #
-#   METHOD  URI                 CONTROLLER@ACTION
+#   METHOD  URI                 CONTROLLER@ACTION                       MIDDLEWARE
 #
 # Matched top to bottom, so /users/create must come before /users/{id}.
 # A controller with no @action is called with the action "__invoke".
 # HTML forms send PUT and DELETE as a POST with @method('PUT').
+# Middleware names after the action are the route's own, like
+# ->middleware('auth'); bootstrap/middleware.txt says what they mean.
 
 GET     /                   HomeController@index
 
-# Route::resource('users', UserController::class)
-GET     /users              UserController@index
-GET     /users/create       UserController@create
-POST    /users              UserController@store
-GET     /users/{id}         UserController@show
-GET     /users/{id}/edit    UserController@edit
-PUT     /users/{id}         UserController@update
-DELETE  /users/{id}         UserController@destroy
+GET     /dashboard          DashboardController                     auth
+
+# Route::resource('users', UserController::class)->middleware('auth')
+GET     /users              UserController@index                    auth
+GET     /users/create       UserController@create                   auth
+POST    /users              UserController@store                    auth
+GET     /users/{id}         UserController@show                     auth
+GET     /users/{id}/edit    UserController@edit                     auth
+PUT     /users/{id}         UserController@update                   auth
+DELETE  /users/{id}         UserController@destroy                  auth
+
+# routes/auth.php, as Laravel Breeze writes it
+GET     /register           RegisteredUserController@create         guest
+POST    /register           RegisteredUserController@store          guest
+GET     /login              AuthenticatedSessionController@create   guest
+POST    /login              AuthenticatedSessionController@store    guest
+POST    /logout             AuthenticatedSessionController@destroy  auth

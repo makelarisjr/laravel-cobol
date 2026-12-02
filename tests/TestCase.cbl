@@ -16,6 +16,12 @@
 *>   AssertHeaderContains  a header with that name contains the text
 *>   AssertHeaderLacks     ...or does not
 *>   AssertSessionHasErrors  $response->assertSessionHasErrors('field')
+*>   CreateUser       User::factory()->create([...]): a user with a
+*>                    hashed password; gives back the id
+*>   ActingAs         $this->actingAs($user): the browser is logged in
+*>   AssertAuthenticated  $this->assertAuthenticated()
+*>   AssertGuest      $this->assertGuest()
+*>   AssertSessionMissing  $response->assertSessionMissing('key')
 *>   RefreshDatabase  empty every table
 *>   FinishTest       report the test that is running (✓ or ⨯)
 *> ===============================================================
@@ -494,3 +500,152 @@ PROCEDURE DIVISION.
     CALL "Migrate" USING "fresh" "N"
     GOBACK.
 END PROGRAM RefreshDatabase.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. CreateUser.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "model.cpy".
+COPY "user.cpy".
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+01 L-NAME                       PIC X ANY LENGTH.
+01 L-EMAIL                      PIC X ANY LENGTH.
+01 L-PASSWORD                   PIC X ANY LENGTH.
+01 L-ID                         PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-NAME L-EMAIL L-PASSWORD L-ID.
+    MOVE SPACES TO L-ID
+    INITIALIZE USER-RECORD
+    MOVE L-NAME TO USER-NAME
+    MOVE L-EMAIL TO USER-EMAIL
+    MOVE "member" TO USER-ROLE
+    MOVE "0" TO USER-NEWSLETTER
+    *> A blank password makes a user like the users page does: one
+    *> who cannot log in
+    IF L-PASSWORD NOT = SPACES
+        CALL "HashMake" USING L-PASSWORD USER-PASSWORD
+    END-IF
+    INITIALIZE MODEL-CALL
+    MOVE "create" TO MC-OP
+    MOVE USER-RECORD TO MC-RECORD
+    CALL "User" USING MODEL-CALL
+    IF MC-ERROR NOT = SPACES
+        MOVE SPACES TO WS-MESSAGE
+        STRING "CreateUser: " MC-ERROR DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+        GOBACK
+    END-IF
+    MOVE MC-ID TO L-ID
+    GOBACK.
+END PROGRAM CreateUser.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. ActingAs.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "request.cpy".
+COPY "response.cpy".
+LINKAGE SECTION.
+01 L-ID                         PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-ID.
+    *> Log the browser's session in, without a trip through /login:
+    *> open it (or a new one), Auth::login(), save, keep the cookie
+    CALL "MakeRequest" USING HTTP-REQUEST "GET" "/" " "
+    MOVE TS-COOKIE TO REQ-COOKIES
+    CALL "SessionStart" USING HTTP-REQUEST
+    CALL "AuthLogin" USING L-ID
+    INITIALIZE HTTP-RESPONSE
+    CALL "SessionSave" USING HTTP-RESPONSE
+    CALL "KeepCookies" USING HTTP-RESPONSE
+    GOBACK.
+END PROGRAM ActingAs.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertAuthenticated.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-ID                        PIC X(256).
+PROCEDURE DIVISION.
+    ADD 1 TO TS-ASSERTIONS
+    CALL "SessionUserId" USING WS-ID
+    IF WS-ID = SPACES
+        CALL "RecordFailure" USING
+            "The user is not authenticated."
+    END-IF
+    GOBACK.
+END PROGRAM AssertAuthenticated.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertGuest.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-ID                        PIC X(256).
+01 WS-MESSAGE                   PIC X(300).
+PROCEDURE DIVISION.
+    ADD 1 TO TS-ASSERTIONS
+    CALL "SessionUserId" USING WS-ID
+    IF WS-ID NOT = SPACES
+        MOVE SPACES TO WS-MESSAGE
+        STRING "The user is authenticated, as user "
+               FUNCTION TRIM(WS-ID) "."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM AssertGuest.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. SessionUserId.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "session.cpy".
+01 I                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-ID                         PIC X(256).
+PROCEDURE DIVISION USING L-ID.
+    *> Who the session the last response saved is logged in as
+    MOVE SPACES TO L-ID
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > SS-COUNT
+        IF SS-KEY(I) = "login_web"
+            MOVE SS-VAL(I) TO L-ID
+        END-IF
+    END-PERFORM
+    GOBACK.
+END PROGRAM SessionUserId.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertSessionMissing.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "session.cpy".
+01 I                            PIC 9(4) COMP.
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+01 L-KEY                        PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-KEY.
+    *> The session the last response saved has no such key
+    ADD 1 TO TS-ASSERTIONS
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > SS-COUNT
+        IF SS-KEY(I) = L-KEY
+            MOVE SPACES TO WS-MESSAGE
+            STRING "Expected the session not to have [" L-KEY "]."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+            CALL "RecordFailure" USING WS-MESSAGE
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    GOBACK.
+END PROGRAM AssertSessionMissing.

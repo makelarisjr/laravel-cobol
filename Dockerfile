@@ -13,7 +13,7 @@ FROM debian:trixie-slim AS build
 
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        gnucobol3 libc6-dev make \
+        gnucobol3 libc6-dev libsodium-dev make \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -23,10 +23,11 @@ RUN make && ./artisan test
 # --- Run -------------------------------------------------------
 FROM debian:trixie-slim
 
-# libcob is the GnuCOBOL runtime the programs are linked against
+# libcob is the GnuCOBOL runtime the programs are linked against,
+# libsodium the library that hashes passwords
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        libcob4t64 lighttpd \
+        libcob4t64 libsodium23 lighttpd \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -3,27 +3,29 @@
 Laravel, ported to COBOL (GnuCOBOL 3.2).
 
 It has routing, middleware, controllers, Blade templates, sessions, CSRF
-protection, forms with validation and old input, a model stored in an indexed
-file, an `artisan` command line and Pest-style tests. The home page is Laravel
-13's welcome page, rendered by COBOL.
+protection, forms with validation and old input, authentication with Argon2id
+password hashing, a model stored in an indexed file, an `artisan` command line
+and Pest-style tests. The home page is Laravel 13's welcome page, rendered by
+COBOL.
 
 ## Quick start
 
 ```sh
-brew install gnucobol     # GnuCOBOL 3.2 (Ubuntu 26.04, Debian 13: apt install gnucobol3)
-cp .env.example .env      # optional: every setting has a default
-make                      # builds public/index.cgi, ./artisan, build/run-tests
-./artisan migrate         # creates storage/database/users.dat
-./artisan serve           # http://127.0.0.1:8000 (needs python3)
-./artisan test            # 33 feature tests
+brew install gnucobol libsodium   # Ubuntu 26.04, Debian 13: apt install gnucobol3 libsodium-dev
+cp .env.example .env              # optional: every setting has a default
+make                              # builds public/index.cgi, ./artisan, build/run-tests
+./artisan migrate                 # creates storage/database/users.dat
+./artisan serve                   # http://127.0.0.1:8000 (needs python3); register at /register
+./artisan test                    # 56 feature tests
 ```
 
 It needs GnuCOBOL 3.2 built with indexed-file support (Homebrew's and Debian's
-are). Ubuntu 24.04 only packages 3.1.2. CI runs the tests on Linux.
+are) and libsodium, which hashes passwords. Ubuntu 24.04 only packages GnuCOBOL
+3.1.2. CI runs the tests on Linux.
 
 If you built an earlier version, run `./artisan migrate:fresh` once: the users
-table has new columns (role, newsletter, bio, updated_at), and the old file is
-refused with a message saying so.
+table has gained columns (most recently `password`), and an old file is refused
+with a message saying so.
 
 ## Docker
 
@@ -32,7 +34,7 @@ docker build -t laravel-cobol .
 docker run -p 8080:8080 -v laravel-cobol-storage:/app/storage laravel-cobol
 ```
 
-The image is Debian 13 with GnuCOBOL's runtime and lighttpd
+The image is Debian 13 with GnuCOBOL's runtime, libsodium and lighttpd
 ([`docker/lighttpd.conf`](docker/lighttpd.conf)). lighttpd serves the files in
 `public/` and hands every other URL to `public/index.cgi`. The build runs the
 tests, so a failing test stops it. The container runs as `www-data` and creates
@@ -42,12 +44,13 @@ any missing table when it starts.
   it on a volume. A bind-mounted directory must be writable by `www-data`
   (uid 33).
 - **Settings** come from `docker run -e`: `APP_NAME`, `SESSION_LIFETIME`, and
-  any other `APP_*`, `DB_*` or `SESSION_*` variable reaches the app.
+  any other `APP_*`, `DB_*`, `SESSION_*` or `ARGON_*` variable reaches the app.
 - **Artisan** works inside the container: `docker exec <container> ./artisan down`.
 
 `sh tests/docker.sh` builds the image, starts a container and checks it over
-HTTP: pages, CSS, a form and its CSRF token, maintenance mode, and data that
-survives a restart. CI runs it on every push.
+HTTP: pages, CSS, registering, logging in and out, a form and its CSRF token,
+maintenance mode, and a login and data that survive a restart. CI runs it on
+every push.
 
 ## How a request flows
 
@@ -59,6 +62,7 @@ web server ──CGI──▶ public/index.cgi              (FrontController)
                         global middleware         bootstrap/middleware.txt, outermost first
                         Router                    routes/web.txt → "UserController@update"
                         [web] middleware          StartSession, VerifyCsrfToken
+                        route middleware          auth, guest: the route's own
                         CALL "UserController"     the name is data, resolved at run time
                         middleware "after"        innermost first; the session is saved
                       SendResponse                HTTP-RESPONSE → stdout
@@ -78,9 +82,11 @@ Laravel's `public/index.php` finds the app in `__DIR__.'/../'`.
 
 | Laravel                              | Here                                                   |
 |--------------------------------------|--------------------------------------------------------|
-| `routes/web.php`                     | `routes/web.txt`                                       |
+| `routes/web.php`, `routes/auth.php`  | `routes/web.txt`                                       |
 | `app/Http/Controllers/*.php`         | `app/Http/Controllers/*.cbl`, one program per controller |
-| `app/Http/Middleware`, `bootstrap/app.php` | `app/Http/Middleware/*.cbl`, `bootstrap/middleware.txt` (`[web]` starts the web group) |
+| Breeze's `app/Http/Controllers/Auth` | `app/Http/Controllers/Auth/*.cbl`                      |
+| `app/Http/Middleware`, `bootstrap/app.php` | `app/Http/Middleware/*.cbl`, `bootstrap/middleware.txt` (`[web]` starts the web group, `[aliases]` names route middleware) |
+| `config/hashing.php`                 | `ARGON_MEMORY`, `ARGON_TIME` in `.env`                 |
 | `app/Models/User.php` + migration    | `app/Models/User.cbl` + `user.cpy` (the record layout is the schema) |
 | `database/migrations/*.php`          | `database/migrations.txt`, one line per table, in order |
 | `resources/views/*.blade.php`        | `resources/views/*.blade.html`                         |
@@ -88,7 +94,7 @@ Laravel's `public/index.php` finds the app in `__DIR__.'/../'`.
 | `vendor/laravel/framework`           | `framework/`                                           |
 | `.env`, `env()`                      | `.env`, `CALL "Env"`                                   |
 | `php artisan`                        | `./artisan`                                            |
-| `tests/Feature`, Pest                | `tests/Feature/*Test.cbl`, `tests/TestCase.cbl`        |
+| `tests/Feature`, Pest                | `tests/Feature/**/*Test.cbl`, `tests/TestCase.cbl`     |
 
 ## Adding a page
 
@@ -200,19 +206,96 @@ and the form is ordinary Blade:
        @checked(old('newsletter', $user->newsletter) == '1')>
 ```
 
+## Authentication
+
+Laravel Breeze's routes, ported: `/register`, `/login`, `POST /logout` and
+`/dashboard`, with the users pages behind `auth`:
+
+```
+GET     /dashboard          DashboardController                     auth
+GET     /login              AuthenticatedSessionController@create   guest
+```
+
+Words after the action are the route's middleware, like `->middleware('auth')`.
+`bootstrap/middleware.txt` maps them to programs: `auth` sends a guest to
+`/login` and remembers the page they wanted, and `guest` sends a logged-in user
+to `/dashboard`. `./artisan route:list -v` shows each route's middleware.
+
+In a controller:
+
+```cobol
+    CALL "AuthAttempt" USING WS-EMAIL WS-PASSWORD   *> Auth::attempt([...])
+    IF RETURN-CODE = 0
+        CALL "RedirectIntended" USING HTTP-RESPONSE "/dashboard"
+    ...
+    CALL "AuthId" USING WS-ID                       *> auth()->id()
+    CALL "AuthUser" USING "name" WS-NAME            *> auth()->user()->name
+```
+
+and in Blade:
+
+```blade
+@auth
+    <span>{{ auth()->user()->name }}</span>
+@else
+    <a href="/login">Log in</a>
+@endauth
+```
+
+COBOL calls libsodium's Argon2id directly to hash passwords:
+
+```cobol
+SPECIAL-NAMES.
+    CALL-CONVENTION 8 IS STATIC-LINK.          *> link the C function in
+...
+    CALL STATIC-LINK "crypto_pwhash_str_alg" USING
+        BY REFERENCE WS-OUT BY REFERENCE L-PASSWORD
+        BY VALUE WS-PASSWORD-LEN WS-OPSLIMIT WS-MEMLIMIT WS-ALGORITHM
+        RETURNING WS-RESULT
+```
+
+The result is the same kind of string PHP's `password_hash($password,
+PASSWORD_ARGON2ID)` makes, `$argon2id$v=19$m=65536,t=4,p=1$...`, at Laravel's
+default cost. PHP's `password_verify()` accepts these hashes, and `HashCheck`
+accepts PHP's. `ARGON_MEMORY` and `ARGON_TIME` set the cost; the tests turn it
+down, as Laravel's `phpunit.xml` does for bcrypt.
+
+As in Laravel, logging in gives the session a new id, and logging out empties
+the session and replaces its CSRF token. A failed login says "These credentials
+do not match our records." whether the email or the password was wrong, and
+takes about as long either way. Users made on the users page have no password,
+so they can't log in.
+
+Tests can skip the login form:
+
+```cobol
+    CALL "CreateUser" USING "Taylor Otwell" "taylor@example.com" "password" WS-ID
+    CALL "ActingAs" USING WS-ID
+    ...
+    CALL "AssertAuthenticated"
+```
+
 ## What was ported
 
 - **Routing**: `{id}` parameters, first match wins, 404, and 405 when the path exists
-  for another method. `route:list` prints the table the way Laravel does.
+  for another method. `route:list` prints the table the way Laravel does, and
+  `route:list -v` adds each route's middleware.
 - **Middleware**: global middleware runs in onion order, then the `web` group for
-  matched routes. Each middleware is called twice, once per phase, instead of
-  receiving a `$next` closure. A "before" phase can answer early, and the
-  middleware outside it still runs on the way out.
+  matched routes, then the route's own middleware, by alias. Each middleware is
+  called twice, once per phase, instead of receiving a `$next` closure. A
+  "before" phase can answer early, and the middleware outside it still runs on
+  the way out.
+- **Authentication**: registration, login and logout as in Breeze, the `auth`
+  and `guest` middleware, `Auth::attempt`, `Auth::login`, `Auth::logout`,
+  `auth()->check()`, `auth()->id()`, `auth()->user()`, and
+  `redirect()->intended()`. Passwords are hashed with Argon2id (libsodium), in
+  PHP's format.
 - **Sessions**: the file driver, a 40-character random id from `/dev/urandom` in
   an `HttpOnly`, `SameSite=Lax` cookie, `SESSION_LIFETIME` (minutes idle),
   `SESSION_COOKIE` and `SESSION_PATH` settings. An unknown or expired id is
   replaced, never adopted. `session('key')` in templates, `SessionGet`,
-  `SessionPut`, `SessionForget`, `SessionDestroy` in controllers.
+  `SessionPut`, `SessionForget`, `SessionRegenerate`, `SessionInvalidate` and
+  `SessionRegenerateToken` in controllers.
 - **Flash data**: `SessionFlash` values survive exactly one more request.
   Validation flashes the errors and old input; `RedirectBack` uses the last
   page visited (`_previous.url`), and only ever a local path.
@@ -223,16 +306,18 @@ and the form is ordinary Blade:
 - **Method spoofing**: `_method=PUT`, `PATCH` or `DELETE` on a POST.
 - **Templates**: `{{ }}` (HTML-escaped), `{!! !!}`, `{{-- comments --}}`, `@@`,
   `@extends`, `@section`, `@yield`, `@include`, `@if/@else/@endif`,
-  `@error`, `@csrf`, `@method`, `@checked`, `@selected`, `@disabled`; `old()`
-  with a default, `session()`, `csrf_token()`, `$errors->any()`,
+  `@auth`, `@guest`, `@error`, `@csrf`, `@method`, `@checked`, `@selected`,
+  `@disabled`; `old()` with a default, `session()`, `csrf_token()`, `auth()`,
+  `$errors->any()`,
   `$errors->first('field')`, `$errors->has('field')`, `$user->name`, and
   comparisons with `==`, `!=`, `===`, `!==` and `!`. An `@` inside an email
   address is left alone. Each row of a list is rendered from a partial, since
   there are no closures for `@foreach`.
 - **Validation**: `required`, `nullable`, `string`, `email`, `min`, `max`,
-  `numeric`, `boolean`, `in:a,b,c`, `unique:table,column[,ignore_id]`.
-  Laravel's messages. Old input never includes `_token`, `_method` or
-  password fields.
+  `numeric`, `boolean`, `in:a,b,c`, `unique:table,column[,ignore_id]`,
+  `confirmed`, `lowercase`. Laravel's messages. Old input never includes
+  `_token`, `_method` or password fields. `WithErrors` flashes an error the
+  controller found itself, such as a wrong password.
 - **Models**: `find`, `where`, `exists`, `create`, `update`, `delete`, cursors.
   Email is a unique alternate key of the indexed file, so the file itself refuses
   duplicates, on create and on update.
@@ -241,8 +326,9 @@ and the form is ordinary Blade:
   `serve`, `test`.
 - **Testing**: in-process `Get`/`PostForm` calls through the Kernel with a cookie
   jar, the CSRF token added to form posts automatically, `FollowRedirect`,
-  `AssertRedirect`, `AssertSessionHasErrors`, header assertions, a separate test
-  database and session directory, and `RefreshDatabase`.
+  `AssertRedirect`, `AssertSessionHasErrors`, `AssertSessionMissing`, header
+  assertions, `CreateUser`, `ActingAs`, `AssertAuthenticated`, `AssertGuest`,
+  a separate test database and session directory, and `RefreshDatabase`.
   `sh tests/generators.sh` checks that generated models build and work, in a
   scratch copy of the app, and `sh tests/docker.sh` checks the Docker image.
 

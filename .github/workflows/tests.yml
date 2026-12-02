@@ -15,10 +15,10 @@ jobs:
     container: ubuntu:26.04
     steps:
       - uses: actions/checkout@v5
-      - name: Install GnuCOBOL
+      - name: Install GnuCOBOL and libsodium
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y gnucobol3 make
+          DEBIAN_FRONTEND=noninteractive apt-get install -y gnucobol3 libsodium-dev make
           cobc --version | head -n 1
       - name: Build
         run: make

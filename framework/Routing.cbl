@@ -1,8 +1,9 @@
 *> ===============================================================
 *> Routing.cbl
 *>   RouteTable  load routes/web.txt into a ROUTE-TABLE
-*>   Router      match a request: sets REQ-CONTROLLER, REQ-ACTION
-*>               and route parameters; status 200, 404 or 405
+*>   Router      match a request: sets REQ-CONTROLLER, REQ-ACTION,
+*>               REQ-MIDDLEWARE and route parameters; status 200,
+*>               404 or 405
 *> ===============================================================
 
 IDENTIFICATION DIVISION.
@@ -24,6 +25,7 @@ WORKING-STORAGE SECTION.
 01 WS-URI                       PIC X(256).
 01 WS-ACTION                    PIC X(64).
 01 WS-AT                        PIC 9(4) COMP.
+01 WS-PTR                       PIC 9(4) COMP.
 LINKAGE SECTION.
 COPY "routes.cpy".
 PROCEDURE DIVISION USING ROUTE-TABLE.
@@ -42,8 +44,10 @@ PROCEDURE DIVISION USING ROUTE-TABLE.
             EXIT PERFORM CYCLE
         END-IF
         MOVE SPACES TO WS-METHOD WS-URI WS-ACTION
+        MOVE 1 TO WS-PTR
         UNSTRING WS-LINE DELIMITED BY ALL SPACES
             INTO WS-METHOD WS-URI WS-ACTION
+            WITH POINTER WS-PTR
         END-UNSTRING
         IF WS-URI = SPACES OR WS-ACTION = SPACES OR RT-COUNT >= 64
             EXIT PERFORM CYCLE
@@ -51,6 +55,11 @@ PROCEDURE DIVISION USING ROUTE-TABLE.
         ADD 1 TO RT-COUNT
         MOVE FUNCTION UPPER-CASE(WS-METHOD) TO RT-METHOD(RT-COUNT)
         MOVE WS-URI TO RT-URI(RT-COUNT)
+        *> Whatever follows the action is the route's middleware:
+        *> ->middleware(['auth'])
+        IF WS-PTR <= LENGTH OF WS-LINE
+            MOVE FUNCTION TRIM(WS-LINE(WS-PTR:)) TO RT-MIDDLEWARE(RT-COUNT)
+        END-IF
         *> "UserController@show" -> controller + action.
         *> No "@" means an invokable controller, like Laravel's __invoke.
         MOVE 0 TO WS-AT
@@ -123,6 +132,7 @@ PROCEDURE DIVISION USING HTTP-REQUEST L-STATUS.
                OR (RT-METHOD(R) = "GET" AND REQ-METHOD = "HEAD")
                 MOVE RT-CONTROLLER(R) TO REQ-CONTROLLER
                 MOVE RT-ACTION(R) TO REQ-ACTION
+                MOVE RT-MIDDLEWARE(R) TO REQ-MIDDLEWARE
                 PERFORM VARYING S FROM 1 BY 1 UNTIL S > WS-CAP-COUNT
                     MOVE WS-CAP-KEY(S) TO REQ-PARAM-KEY(S)
                     MOVE WS-CAP-VAL(S) TO REQ-PARAM-VAL(S)

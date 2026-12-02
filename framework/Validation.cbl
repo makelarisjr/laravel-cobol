@@ -7,9 +7,13 @@
 *>                    and the submitted input as "old.<field>"
 *>                    (old()). The controller then redirects back,
 *>                    and the form shows both on the next request.
+*>   WithErrors       an error the controller found itself, flashed
+*>                    the same way: back()->withErrors([...])->withInput()
+*>   FlashErrors      the flashing, shared by the two above
 *>
 *> Rules: required, string, nullable, email, min:N, max:N, numeric,
-*>        boolean, in:a,b,c, unique:table,column[,ignore-id]
+*>        boolean, in:a,b,c, unique:table,column[,ignore-id],
+*>        confirmed, lowercase
 *> ===============================================================
 
 IDENTIFICATION DIVISION.
@@ -52,7 +56,6 @@ COPY "model.cpy".
 01 WS-N-LEN                     PIC 9(4) COMP.
 01 WS-FAILED                    PIC X.
 01 WS-MSG                       PIC X(160).
-01 WS-KEY                       PIC X(48).
 01 WS-AT-COUNT                  PIC 9(4) COMP.
 01 WS-SPACE-COUNT               PIC 9(4) COMP.
 01 WS-AT-POS                    PIC 9(4) COMP.
@@ -68,7 +71,7 @@ COPY "model.cpy".
 01 WS-CHOICE                    PIC X(96).
 01 WS-CHOICE-PTR                PIC 9(4) COMP.
 01 WS-PARAM-LEN                 PIC 9(4) COMP.
-01 WS-COUNT-EDIT                PIC Z(3)9.
+01 WS-CONFIRMATION-KEY          PIC X(48).
 LINKAGE SECTION.
 COPY "request.cpy".
 COPY "validation.cpy".
@@ -78,7 +81,7 @@ PROCEDURE DIVISION USING HTTP-REQUEST VALIDATION.
         PERFORM VALIDATE-FIELD
     END-PERFORM
     IF VAL-ERROR-COUNT > 0
-        PERFORM FLASH-ERRORS-AND-OLD-INPUT
+        CALL "FlashErrors" USING HTTP-REQUEST VALIDATION
     END-IF
     GOBACK.
 
@@ -202,6 +205,22 @@ APPLY-RULE.
             END-IF
         WHEN "unique"
             PERFORM CHECK-UNIQUE
+        WHEN "lowercase"
+            IF WS-VALUE(1:WS-VLEN)
+                    NOT = FUNCTION LOWER-CASE(WS-VALUE(1:WS-VLEN))
+                STRING "The " WS-LABEL(1:WS-LABEL-LEN)
+                       " field must be lowercase."
+                    DELIMITED BY SIZE INTO WS-MSG
+                END-STRING
+            END-IF
+        WHEN "confirmed"
+            PERFORM CHECK-CONFIRMED
+            IF WS-OK = "N"
+                STRING "The " WS-LABEL(1:WS-LABEL-LEN)
+                       " field confirmation does not match."
+                    DELIMITED BY SIZE INTO WS-MSG
+                END-STRING
+            END-IF
         WHEN OTHER
             STRING "Validation rule [" DELIMITED BY SIZE
                    WS-RULE-NAME DELIMITED BY SPACE
@@ -238,6 +257,23 @@ CHECK-EMAIL.
        AND WS-DOMAIN(WS-DOMAIN-LEN:1) NOT = "."
         MOVE "Y" TO WS-OK
     END-IF.
+
+CHECK-CONFIRMED.
+    *> password -> password_confirmation must be the same, whole
+    MOVE "N" TO WS-OK
+    MOVE SPACES TO WS-CONFIRMATION-KEY
+    STRING VAL-FIELD(R) DELIMITED BY SPACE
+           "_confirmation" DELIMITED BY SIZE
+        INTO WS-CONFIRMATION-KEY
+    END-STRING
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > REQ-INPUT-COUNT
+        IF REQ-INPUT-KEY(I) = WS-CONFIRMATION-KEY
+            IF REQ-INPUT-VAL(I) = WS-VALUE AND REQ-INPUT-CUT(I) NOT = "Y"
+                MOVE "Y" TO WS-OK
+            END-IF
+            EXIT PERFORM
+        END-IF
+    END-PERFORM.
 
 CHECK-IN.
     *> in:member,editor,admin -> the value must be one of the list
@@ -322,13 +358,27 @@ ADD-ERROR.
         MOVE VAL-FIELD(R) TO VAL-ERROR-FIELD(VAL-ERROR-COUNT)
         MOVE WS-MSG TO VAL-ERROR-MSG(VAL-ERROR-COUNT)
     END-IF.
+END PROGRAM ValidateRequest.
 
-FLASH-ERRORS-AND-OLD-INPUT.
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. FlashErrors.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 I                            PIC 9(4) COMP.
+01 WS-KEY                       PIC X(48).
+01 WS-COUNT-EDIT                PIC Z(3)9.
+01 WS-COUNT-TEXT                PIC X(4).
+01 WS-MATCHES                   PIC 9(4) COMP.
+LINKAGE SECTION.
+COPY "request.cpy".
+COPY "validation.cpy".
+PROCEDURE DIVISION USING HTTP-REQUEST VALIDATION.
     *> withErrors() + withInput(): kept for exactly one more request.
     *> "errors" holds the count, for $errors->any().
     MOVE VAL-ERROR-COUNT TO WS-COUNT-EDIT
-    MOVE FUNCTION TRIM(WS-COUNT-EDIT) TO WS-N-TEXT
-    CALL "SessionFlash" USING "errors" WS-N-TEXT
+    MOVE FUNCTION TRIM(WS-COUNT-EDIT) TO WS-COUNT-TEXT
+    CALL "SessionFlash" USING "errors" WS-COUNT-TEXT
     PERFORM VARYING I FROM 1 BY 1 UNTIL I > VAL-ERROR-COUNT
         MOVE SPACES TO WS-KEY
         STRING "errors." DELIMITED BY SIZE
@@ -343,9 +393,9 @@ FLASH-ERRORS-AND-OLD-INPUT.
         IF REQ-INPUT-KEY(I) = "_token" OR REQ-INPUT-KEY(I) = "_method"
             EXIT PERFORM CYCLE
         END-IF
-        MOVE 0 TO WS-AT-COUNT
-        INSPECT REQ-INPUT-KEY(I) TALLYING WS-AT-COUNT FOR ALL "password"
-        IF WS-AT-COUNT > 0
+        MOVE 0 TO WS-MATCHES
+        INSPECT REQ-INPUT-KEY(I) TALLYING WS-MATCHES FOR ALL "password"
+        IF WS-MATCHES > 0
             EXIT PERFORM CYCLE
         END-IF
         MOVE SPACES TO WS-KEY
@@ -354,5 +404,27 @@ FLASH-ERRORS-AND-OLD-INPUT.
             INTO WS-KEY
         END-STRING
         CALL "SessionFlash" USING WS-KEY REQ-INPUT-VAL(I)
-    END-PERFORM.
-END PROGRAM ValidateRequest.
+    END-PERFORM
+    GOBACK.
+END PROGRAM FlashErrors.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. WithErrors.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "validation.cpy".
+LINKAGE SECTION.
+COPY "request.cpy".
+01 L-FIELD                      PIC X ANY LENGTH.
+01 L-MESSAGE                    PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-REQUEST L-FIELD L-MESSAGE.
+    *> throw ValidationException::withMessages(['email' => '...']):
+    *> the form shows it with @error('email'), like any other error
+    INITIALIZE VALIDATION
+    MOVE 1 TO VAL-ERROR-COUNT
+    MOVE L-FIELD TO VAL-ERROR-FIELD(1)
+    MOVE L-MESSAGE TO VAL-ERROR-MSG(1)
+    CALL "FlashErrors" USING HTTP-REQUEST VALIDATION
+    GOBACK.
+END PROGRAM WithErrors.

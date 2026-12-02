@@ -1,6 +1,7 @@
 *> ===============================================================
 *> artisan: the command line, as in `php artisan`.
-*>   ./artisan route:list               list the routes
+*>   ./artisan route:list [-v]          list the routes (-v: and
+*>                                      their middleware)
 *>   ./artisan make:controller Name     generate a controller
 *>   ./artisan make:model Name [-m]     generate a model (-m: and its
 *>                                      migration)
@@ -120,6 +121,8 @@ COPY "routes.cpy".
 01 WS-RIGHT-LEN                 PIC S9(4) COMP.
 01 WS-DOT-LEN                   PIC S9(4) COMP.
 01 WS-COUNT-EDIT                PIC Z(3)9.
+01 WS-MIDDLEWARE                PIC X(64).
+01 WS-PTR                       PIC 9(4) COMP.
 PROCEDURE DIVISION.
     MOVE SPACES TO WS-COMMAND WS-ARG WS-ARG3
     ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
@@ -214,8 +217,24 @@ SHOW-HELP.
     DISPLAY "    migrate           Create the tables that do not exist yet"
     DISPLAY "    migrate:fresh     Drop all tables and create them again"
     DISPLAY "   route"
-    DISPLAY "    route:list        List all registered routes"
+    DISPLAY "    route:list        List all registered routes (-v: with middleware)"
     DISPLAY " ".
+
+SHOW-ROUTE-MIDDLEWARE.
+    *> As Laravel's route:list -v: the web group, then the route's own
+    DISPLAY "            " X"E28782" " web"
+    MOVE 1 TO WS-PTR
+    PERFORM UNTIL WS-PTR > LENGTH OF RT-MIDDLEWARE(I)
+        MOVE SPACES TO WS-MIDDLEWARE
+        UNSTRING RT-MIDDLEWARE(I) DELIMITED BY ALL SPACES
+            INTO WS-MIDDLEWARE
+            WITH POINTER WS-PTR
+        END-UNSTRING
+        IF WS-MIDDLEWARE = SPACES
+            EXIT PERFORM
+        END-IF
+        DISPLAY "            " X"E28782" " " FUNCTION TRIM(WS-MIDDLEWARE)
+    END-PERFORM.
 
 ROUTE-LIST.
     CALL "RouteTable" USING ROUTE-TABLE
@@ -232,12 +251,17 @@ ROUTE-LIST.
         ELSE
             MOVE RT-URI(I)(2:) TO WS-URI
         END-IF
+        *> An invokable controller is shown by its name alone
         MOVE SPACES TO WS-ACTION
-        STRING RT-CONTROLLER(I) DELIMITED BY SPACE
-               "@" DELIMITED BY SIZE
-               RT-ACTION(I) DELIMITED BY SPACE
-            INTO WS-ACTION
-        END-STRING
+        IF RT-ACTION(I) = "__invoke"
+            MOVE RT-CONTROLLER(I) TO WS-ACTION
+        ELSE
+            STRING RT-CONTROLLER(I) DELIMITED BY SPACE
+                   "@" DELIMITED BY SIZE
+                   RT-ACTION(I) DELIMITED BY SPACE
+                INTO WS-ACTION
+            END-STRING
+        END-IF
         MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-URI TRAILING)) TO WS-LEFT-LEN
         MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-ACTION TRAILING))
             TO WS-RIGHT-LEN
@@ -253,6 +277,9 @@ ROUTE-LIST.
         MOVE WS-ACTION(1:WS-RIGHT-LEN)
             TO WS-OUT(WS-LEFT-LEN + WS-DOT-LEN + 3:WS-RIGHT-LEN)
         DISPLAY FUNCTION TRIM(WS-OUT TRAILING)
+        IF WS-ARG = "-v" OR WS-ARG = "--verbose"
+            PERFORM SHOW-ROUTE-MIDDLEWARE
+        END-IF
     END-PERFORM
     MOVE RT-COUNT TO WS-COUNT-EDIT
     DISPLAY " "

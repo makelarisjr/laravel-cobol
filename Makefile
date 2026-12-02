@@ -1,4 +1,4 @@
-# Build the app with GnuCOBOL (brew install gnucobol).
+# Build the app with GnuCOBOL and libsodium (brew install gnucobol libsodium).
 #
 #   make            build public/index.cgi, ./artisan and the test runner
 #   make test       build, then run the feature tests
@@ -14,10 +14,15 @@ COBC     ?= cobc
 # runner's ✓) are intended.
 COBFLAGS ?= -free -debug -A -Wno-invalid-source-encoding
 COPYPATH := -I framework/copybooks -I app/Models -I tests
+# libsodium hashes passwords (framework/Hash.cbl). pkg-config, or
+# else $HOMEBREW_PREFIX, says where it is; on Linux the linker knows.
+LDLIBS   ?= $(shell pkg-config --libs libsodium 2>/dev/null \
+              || echo "$${HOMEBREW_PREFIX:+-L$$HOMEBREW_PREFIX/lib} -lsodium")
 
 FRAMEWORK := $(wildcard framework/*.cbl)
-APP       := $(wildcard app/Http/Controllers/*.cbl app/Http/Middleware/*.cbl app/Models/*.cbl)
-SUITES    := $(wildcard tests/Feature/*Test.cbl)
+APP       := $(wildcard app/Http/Controllers/*.cbl app/Http/Controllers/*/*.cbl \
+                       app/Http/Middleware/*.cbl app/Models/*.cbl)
+SUITES    := $(sort $(wildcard tests/Feature/*Test.cbl tests/Feature/*/*Test.cbl))
 COPYBOOKS := $(wildcard framework/copybooks/*.cpy app/Models/*.cpy tests/*.cpy)
 
 LIB_OBJS  := $(patsubst %.cbl,build/obj/%.o,$(FRAMEWORK) $(APP))
@@ -40,15 +45,16 @@ build/main/%.o: %.cbl $(COPYBOOKS)
 	$(COBC) $(COBFLAGS) $(COPYPATH) -x -c -o $@ $<
 
 public/index.cgi: build/main/public/index.o $(LIB_OBJS)
-	$(COBC) -x -o $@ $^
+	$(COBC) -x -o $@ $^ $(LDLIBS)
 
 artisan: build/main/artisan.o $(LIB_OBJS)
-	$(COBC) -x -o $@ $^
+	$(COBC) -x -o $@ $^ $(LDLIBS)
 
 build/run-tests: build/main/tests/TestRunner.o $(LIB_OBJS) $(TEST_OBJS)
-	$(COBC) -x -o $@ $^
+	$(COBC) -x -o $@ $^ $(LDLIBS)
 
-# Test discovery: every tests/Feature/*Test.cbl is a suite.
+# Test discovery: every tests/Feature/*Test.cbl is a suite, and so is
+# every *Test.cbl one folder down (tests/Feature/Auth).
 # The lists below are rewritten on every make (they are cheap), so a
 # deleted file drops out too, and a file made in the same second as
 # the last build still counts: make on macOS compares whole seconds.

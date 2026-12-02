@@ -23,7 +23,11 @@ COPYBOOKS := $(wildcard framework/copybooks/*.cpy app/Models/*.cpy tests/*.cpy)
 LIB_OBJS  := $(patsubst %.cbl,build/obj/%.o,$(FRAMEWORK) $(APP))
 TEST_OBJS := $(patsubst %.cbl,build/obj/%.o,tests/TestCase.cbl $(SUITES))
 
-all: public/index.cgi artisan build/run-tests build/test-suites.txt
+SOURCES   := $(FRAMEWORK) $(APP) artisan.cbl public/index.cbl \
+             tests/TestCase.cbl tests/TestRunner.cbl $(SUITES)
+
+all: public/index.cgi artisan build/run-tests build/test-suites.txt \
+     build/programs.txt build/reserved-words.txt
 
 # Library programs
 build/obj/%.o: %.cbl $(COPYBOOKS)
@@ -44,10 +48,24 @@ artisan: build/main/artisan.o $(LIB_OBJS)
 build/run-tests: build/main/tests/TestRunner.o $(LIB_OBJS) $(TEST_OBJS)
 	$(COBC) -x -o $@ $^
 
-# Test discovery: every tests/Feature/*Test.cbl is a suite
-build/test-suites.txt: $(SUITES)
+# Test discovery: every tests/Feature/*Test.cbl is a suite.
+# The lists below are rewritten on every make (they are cheap), so a
+# deleted file drops out too, and a file made in the same second as
+# the last build still counts: make on macOS compares whole seconds.
+build/test-suites.txt: FORCE
 	@mkdir -p build
 	@printf '%s\n' $(basename $(notdir $(SUITES))) > $@
+
+# Names that make:controller and make:model must not reuse: every
+# program in the build (COBOL programs share one namespace) and
+# GnuCOBOL's reserved words
+build/programs.txt: FORCE
+	@mkdir -p build
+	@sed -n 's/^ *PROGRAM-ID\. *\([A-Za-z0-9-]*\).*/\1/p' $(SOURCES) > $@
+
+build/reserved-words.txt:
+	@mkdir -p build
+	@$(COBC) --list-reserved | awk 'NF && $$1 ~ /^[A-Z][A-Z0-9-]*$$/ { print $$1 }' > $@
 
 test: all
 	./artisan test
@@ -55,4 +73,6 @@ test: all
 clean:
 	rm -rf build public/index.cgi artisan
 
-.PHONY: all test clean
+FORCE:
+
+.PHONY: all test clean FORCE

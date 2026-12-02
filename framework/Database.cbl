@@ -58,7 +58,7 @@ PROCEDURE DIVISION USING L-OPERATION L-VERBOSE.
             ON EXCEPTION
                 STRING "Model [" DELIMITED BY SIZE
                        WS-MODEL DELIMITED BY SPACE
-                       "] does not exist." DELIMITED BY SIZE
+                       "] was not found. Run make if it is new." DELIMITED BY SIZE
                     INTO MC-ERROR
                 END-STRING
         END-CALL

@@ -43,12 +43,12 @@ PROCEDURE DIVISION.
     CALL "AssertSee" USING HTTP-RESPONSE "Not Found"
 
     CALL "It" USING "returns 405 when the path exists for another method"
-    CALL "Post" USING HTTP-RESPONSE "/" " "
+    CALL "PostForm" USING HTTP-RESPONSE "/" " "
     CALL "AssertStatus" USING HTTP-RESPONSE "405"
 
     CALL "It" USING "routes before checking CSRF, as Laravel does"
     *> No token at all, but no such route either: 404, not 419
-    CALL "Post" USING HTTP-RESPONSE "/does-not-exist" "_token="
+    CALL "PostForm" USING HTTP-RESPONSE "/does-not-exist" "_token="
     CALL "AssertStatus" USING HTTP-RESPONSE "404"
 
     CALL "It" USING "returns 503 in maintenance mode, outer middleware still runs"

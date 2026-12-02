@@ -1,0 +1,17 @@
+*> ---------------------------------------------------------------
+*> The {{ table }} table: one fixed-width record per row, as
+*> Schema::create('{{ table }}') would describe it. The record layout
+*> is the schema. Add columns between the id and the timestamps:
+*>
+*>   $table->string('title', 120)   05 {{ prefix }}-TITLE   PIC X(120).
+*>   $table->integer('votes')       05 {{ prefix }}-VOTES   PIC 9(9).
+*>   $table->boolean('published')   05 {{ prefix }}-PUBLISHED PIC X.
+*>
+*> then run make and ./artisan migrate. A table that already exists
+*> needs ./artisan migrate:fresh after a change (it empties every
+*> table). A row can be at most 1,024 bytes.
+*> ---------------------------------------------------------------
+01 {{ prefix }}-RECORD.
+    05 {{ prefix }}-ID                  PIC 9(9).
+    05 {{ prefix }}-CREATED-AT          PIC X(19).
+    05 {{ prefix }}-UPDATED-AT          PIC X(19).

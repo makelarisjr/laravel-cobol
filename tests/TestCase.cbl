@@ -1,8 +1,8 @@
 *> ===============================================================
 *> TestCase.cbl: Pest-style helpers.
 *>   It               start a test:  it('does something')
-*>   Get, Post        send a request through the Kernel, in-process,
-*>                    with the session cookie, like a browser. Post
+*>   Get, PostForm    send a request through the Kernel, in-process,
+*>                    with the session cookie, like a browser. PostForm
 *>                    adds the session's _token unless the body has
 *>                    one, as a form rendered with @csrf would.
 *>   FollowRedirect   GET the Location of the last response
@@ -94,7 +94,7 @@ END PROGRAM Get.
 
 
 IDENTIFICATION DIVISION.
-PROGRAM-ID. Post.
+PROGRAM-ID. PostForm.
 DATA DIVISION.
 WORKING-STORAGE SECTION.
 COPY "testing.cpy".
@@ -136,7 +136,7 @@ ADD-TOKEN.
             DELIMITED BY SIZE INTO WS-BODY
         END-STRING
     END-IF.
-END PROGRAM Post.
+END PROGRAM PostForm.
 
 
 IDENTIFICATION DIVISION.

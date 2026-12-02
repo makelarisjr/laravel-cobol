@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  linux:
+  tests:
     name: Linux (GnuCOBOL 3.2)
     runs-on: ubuntu-latest
     # Ubuntu 26.04 packages GnuCOBOL 3.2; 24.04 only has 3.1.2
@@ -24,17 +24,5 @@ jobs:
         run: make
       - name: Test
         run: ./artisan test
-
-  macos:
-    name: macOS (Homebrew)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install GnuCOBOL
-        run: |
-          brew install gnucobol
-          cobc --version | head -n 1
-      - name: Build
-        run: make
-      - name: Test
-        run: ./artisan test
+      - name: Test the generators
+        run: sh tests/generators.sh

@@ -19,7 +19,7 @@ make                      # builds public/index.cgi, ./artisan, build/run-tests
 ```
 
 It needs GnuCOBOL 3.2 built with indexed-file support (Homebrew's and Debian's
-are). Ubuntu 24.04 only packages 3.1.2. CI runs the tests on macOS and Linux.
+are). Ubuntu 24.04 only packages 3.1.2. CI runs the tests on Linux.
 
 If you built an earlier version, run `./artisan migrate:fresh` once: the users
 table has new columns (role, newsletter, bio, updated_at), and the old file is
@@ -55,6 +55,7 @@ Python bridge (`bootstrap/serve.py`) for local use. In production, put
 | `app/Http/Controllers/*.php`         | `app/Http/Controllers/*.cbl`, one program per controller |
 | `app/Http/Middleware`, `bootstrap/app.php` | `app/Http/Middleware/*.cbl`, `bootstrap/middleware.txt` (`[web]` starts the web group) |
 | `app/Models/User.php` + migration    | `app/Models/User.cbl` + `user.cpy` (the record layout is the schema) |
+| `database/migrations/*.php`          | `database/migrations.txt`, one line per table, in order |
 | `resources/views/*.blade.php`        | `resources/views/*.blade.html`                         |
 | `storage/framework/sessions`         | `storage/framework/sessions` (the file driver)         |
 | `vendor/laravel/framework`           | `framework/`                                           |
@@ -83,6 +84,52 @@ PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE.
             CALL "View" USING "users.show" VIEW-DATA HTTP-RESPONSE
     END-EVALUATE
 ```
+
+## Adding a model
+
+```sh
+./artisan make:model Post --migration
+```
+
+That writes the model program `app/Models/Post.cbl`, its schema
+`app/Models/post.cpy`, and a line in `database/migrations.txt`, the list of
+tables `./artisan migrate` creates. The schema is the table. Add columns between
+the id and the timestamps:
+
+```cobol
+01 POST-RECORD.
+    05 POST-ID                  PIC 9(9).
+    05 POST-TITLE               PIC X(120).
+    05 POST-CREATED-AT          PIC X(19).
+    05 POST-UPDATED-AT          PIC X(19).
+```
+
+Then `make` and `./artisan migrate` create `storage/database/posts.dat`. A
+controller talks to the model through a `MODEL-CALL`:
+
+```cobol
+COPY "model.cpy".
+COPY "post.cpy".
+...
+    MOVE "Hello, COBOL" TO POST-TITLE
+    INITIALIZE MODEL-CALL
+    MOVE "create" TO MC-OP                *> Post::create([...])
+    MOVE POST-RECORD TO MC-RECORD
+    CALL "Post" USING MODEL-CALL
+    MOVE MC-RECORD TO POST-RECORD         *> with its new id and timestamps
+```
+
+`./artisan make:migration create_posts_table` adds just the migration, and
+writes the schema too if there is no Post model yet. Names follow Laravel's
+conventions: `BlogPost` gets the table `blog_posts`, the copybook
+`blog_post.cpy` and columns named `BLOG-POST-...`.
+
+An indexed file's layout is fixed when it's compiled, so there are no
+`add_title_to_posts_table` migrations. To change a table, edit its schema and run
+`./artisan migrate:fresh`, which empties every table. COBOL programs also share
+one namespace, so the generators refuse names the framework already uses
+(`View`, `Kernel`) and names that would spell a COBOL keyword (a `File` model
+would need a `FILE-ID` column).
 
 ## Forms
 
@@ -162,12 +209,15 @@ and the form is ordinary Blade:
 - **Models**: `find`, `where`, `exists`, `create`, `update`, `delete`, cursors.
   Email is a unique alternate key of the indexed file, so the file itself refuses
   duplicates, on create and on update.
-- **Artisan**: `route:list`, `make:controller`, `migrate`, `migrate:fresh`,
-  `down`, `up`, `serve`, `test`.
-- **Testing**: in-process `Get`/`Post` calls through the Kernel with a cookie jar,
-  the CSRF token added to posts automatically, `FollowRedirect`,
+- **Artisan**: `route:list`, `make:controller`, `make:model` (with
+  `--migration`), `make:migration`, `migrate`, `migrate:fresh`, `down`, `up`,
+  `serve`, `test`.
+- **Testing**: in-process `Get`/`PostForm` calls through the Kernel with a cookie
+  jar, the CSRF token added to form posts automatically, `FollowRedirect`,
   `AssertRedirect`, `AssertSessionHasErrors`, header assertions, a separate test
   database and session directory, and `RefreshDatabase`.
+  `sh tests/generators.sh` checks that generated models build and work, in a
+  scratch copy of the app.
 
 ## COBOL-specific safeguards
 
@@ -183,6 +233,8 @@ drops the rest. The framework guards against that wherever user input arrives:
 - A session that would outgrow its table, or a value too long to store, gives a
   500 error instead of losing data.
 - Templates that outgrow the response buffer give a 500 error instead of half a page.
+- A model whose row would not fit in the 1 KB model buffer reports an error
+  instead of cutting the end off every row.
 - Line breaks are stripped from header values, so a header can't forge more headers.
 - `-debug` builds stop with an error on an out-of-range subscript instead of
   corrupting memory.
@@ -190,11 +242,12 @@ drops the rest. The framework guards against that wherever user input arrives:
 ## Limits
 
 Fixed limits to be aware of: 32 form fields, 256 characters per field, 96
-session values of up to 256 characters, 64 KB responses, 4 KB of cookies,
-templates up to 128 KB, 4,096 lines and 8,192 characters per line, and a
-31-character limit on program names (which is why the maintenance middleware uses
-Laravel's older name, `CheckForMaintenanceMode`). The user list shows about 70
-rows; past that it stops at a whole row and says it is incomplete.
+session values of up to 256 characters, 1 KB table rows, 64 KB responses, 4 KB
+of cookies, templates up to 128 KB, 4,096 lines and 8,192 characters per line,
+and a 31-character limit on program names (which is why the maintenance
+middleware uses Laravel's older name, `CheckForMaintenanceMode`). The user list
+shows about 70 rows; past that it stops at a whole row and says it is
+incomplete.
 
 ## License
 

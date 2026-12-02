@@ -29,19 +29,19 @@ PROCEDURE DIVISION.
     CALL "AssertSee" USING HTTP-RESPONSE '" autocomplete="off">'
 
     CALL "It" USING "refuses a form post without a CSRF token (419)"
-    CALL "Post" USING HTTP-RESPONSE "/users"
+    CALL "PostForm" USING HTTP-RESPONSE "/users"
         "_token=&name=Ada&email=ada%40example.com&role=member"
     CALL "AssertStatus" USING HTTP-RESPONSE "419"
     CALL "AssertSee" USING HTTP-RESPONSE "Page Expired"
 
     CALL "It" USING "refuses a form post with the wrong CSRF token (419)"
-    CALL "Post" USING HTTP-RESPONSE "/users"
+    CALL "PostForm" USING HTTP-RESPONSE "/users"
         "_token=0000000000000000000000000000000000000000&name=Ada"
     CALL "AssertStatus" USING HTTP-RESPONSE "419"
 
     CALL "It" USING "redirects back with errors when fields are missing"
     CALL "Get" USING HTTP-RESPONSE "/users/create"
-    CALL "Post" USING HTTP-RESPONSE "/users" "name=&email=&role=member"
+    CALL "PostForm" USING HTTP-RESPONSE "/users" "name=&email=&role=member"
     CALL "AssertRedirect" USING HTTP-RESPONSE "/users/create"
     CALL "AssertSessionHasErrors" USING "name"
     CALL "AssertSessionHasErrors" USING "email"
@@ -56,7 +56,7 @@ PROCEDURE DIVISION.
     CALL "AssertDontSee" USING HTTP-RESPONSE "The name field is required."
 
     CALL "It" USING "keeps old input in text fields, the select, checkbox and textarea"
-    CALL "Post" USING HTTP-RESPONSE "/users"
+    CALL "PostForm" USING HTTP-RESPONSE "/users"
         "name=Ada&email=not-an-email&role=admin&newsletter=0&newsletter=1&bio=Hi+%3Cthere%3E"
     CALL "AssertRedirect" USING HTTP-RESPONSE "/users/create"
     CALL "FollowRedirect" USING HTTP-RESPONSE
@@ -70,7 +70,7 @@ PROCEDURE DIVISION.
     CALL "AssertSee" USING HTTP-RESPONSE ">Hi &lt;there&gt;</textarea>"
 
     CALL "It" USING "rejects a role that is not one of the options"
-    CALL "Post" USING HTTP-RESPONSE "/users"
+    CALL "PostForm" USING HTTP-RESPONSE "/users"
         "name=Ada&email=ada%40example.com&role=owner"
     CALL "AssertRedirect" USING HTTP-RESPONSE "/users/create"
     CALL "FollowRedirect" USING HTTP-RESPONSE
@@ -81,7 +81,7 @@ PROCEDURE DIVISION.
     STRING "name=" WS-41-CHARS "&email=long%40example.com&role=member"
         DELIMITED BY SIZE INTO WS-BODY
     END-STRING
-    CALL "Post" USING HTTP-RESPONSE "/users" WS-BODY
+    CALL "PostForm" USING HTTP-RESPONSE "/users" WS-BODY
     CALL "AssertRedirect" USING HTTP-RESPONSE "/users/create"
     CALL "FollowRedirect" USING HTTP-RESPONSE
     CALL "AssertSee" USING HTTP-RESPONSE
@@ -92,14 +92,14 @@ PROCEDURE DIVISION.
     STRING "name=" WS-300-CHARS "&email=huge%40example.com&role=member"
         DELIMITED BY SIZE INTO WS-BODY
     END-STRING
-    CALL "Post" USING HTTP-RESPONSE "/users" WS-BODY
+    CALL "PostForm" USING HTTP-RESPONSE "/users" WS-BODY
     CALL "AssertRedirect" USING HTTP-RESPONSE "/users/create"
     CALL "FollowRedirect" USING HTTP-RESPONSE
     CALL "AssertSee" USING HTTP-RESPONSE
         "The name field must not be greater than 256 characters."
 
     CALL "It" USING "creates a user, redirects to them and flashes a message"
-    CALL "Post" USING HTTP-RESPONSE "/users"
+    CALL "PostForm" USING HTTP-RESPONSE "/users"
         "name=Ada+Lovelace&email=ada%40example.com&role=admin&newsletter=0&newsletter=1&bio=First+programmer"
     CALL "AssertRedirect" USING HTTP-RESPONSE "/users/1"
     CALL "FollowRedirect" USING HTTP-RESPONSE
@@ -123,14 +123,14 @@ PROCEDURE DIVISION.
 
     CALL "It" USING "rejects a duplicate email"
     CALL "Get" USING HTTP-RESPONSE "/users/create"
-    CALL "Post" USING HTTP-RESPONSE "/users"
+    CALL "PostForm" USING HTTP-RESPONSE "/users"
         "name=Someone+Else&email=ada%40example.com&role=member"
     CALL "AssertRedirect" USING HTTP-RESPONSE "/users/create"
     CALL "FollowRedirect" USING HTTP-RESPONSE
     CALL "AssertSee" USING HTTP-RESPONSE "The email has already been taken."
 
     CALL "It" USING "escapes user input in {{ }} so scripts cannot run"
-    CALL "Post" USING HTTP-RESPONSE "/users"
+    CALL "PostForm" USING HTTP-RESPONSE "/users"
         "name=%3Cscript%3Ealert(1)%3C%2Fscript%3E&email=eve%40example.com&role=member"
     CALL "AssertRedirect" USING HTTP-RESPONSE "/users/2"
     CALL "FollowRedirect" USING HTTP-RESPONSE
@@ -149,7 +149,7 @@ PROCEDURE DIVISION.
     CALL "AssertSee" USING HTTP-RESPONSE ">First programmer</textarea>"
 
     CALL "It" USING "updates a user, keeping their own email"
-    CALL "Post" USING HTTP-RESPONSE "/users/1"
+    CALL "PostForm" USING HTTP-RESPONSE "/users/1"
         "_method=PUT&name=Ada+King&email=ada%40example.com&role=editor&newsletter=0&bio="
     CALL "AssertRedirect" USING HTTP-RESPONSE "/users/1"
     CALL "FollowRedirect" USING HTTP-RESPONSE
@@ -160,7 +160,7 @@ PROCEDURE DIVISION.
 
     CALL "It" USING "will not take another user's email on update"
     CALL "Get" USING HTTP-RESPONSE "/users/1/edit"
-    CALL "Post" USING HTTP-RESPONSE "/users/1"
+    CALL "PostForm" USING HTTP-RESPONSE "/users/1"
         "_method=PUT&name=Ada+King&email=eve%40example.com&role=editor"
     CALL "AssertRedirect" USING HTTP-RESPONSE "/users/1/edit"
     CALL "FollowRedirect" USING HTTP-RESPONSE
@@ -168,7 +168,7 @@ PROCEDURE DIVISION.
     CALL "AssertSee" USING HTTP-RESPONSE 'value="eve@example.com"'
 
     CALL "It" USING "deletes a user, with DELETE spoofed by @method"
-    CALL "Post" USING HTTP-RESPONSE "/users/2" "_method=DELETE"
+    CALL "PostForm" USING HTTP-RESPONSE "/users/2" "_method=DELETE"
     CALL "AssertRedirect" USING HTTP-RESPONSE "/users"
     CALL "FollowRedirect" USING HTTP-RESPONSE
     CALL "AssertSee" USING HTTP-RESPONSE "User deleted."
@@ -176,7 +176,7 @@ PROCEDURE DIVISION.
     CALL "AssertStatus" USING HTTP-RESPONSE "404"
 
     CALL "It" USING "answers 405 for a spoofed method the route does not have"
-    CALL "Post" USING HTTP-RESPONSE "/users/1" "_method=PATCH"
+    CALL "PostForm" USING HTTP-RESPONSE "/users/1" "_method=PATCH"
     CALL "AssertStatus" USING HTTP-RESPONSE "405"
 
     CALL "It" USING "returns 404 for a user that does not exist"
@@ -195,7 +195,7 @@ PROCEDURE DIVISION.
         "Set-Cookie" "laravel_cobol_session="
     CALL "AssertHeaderLacks" USING HTTP-RESPONSE "Set-Cookie" ".env"
     *> ...and the new session works: its token is accepted
-    CALL "Post" USING HTTP-RESPONSE "/users" "name=&email=&role=member"
+    CALL "PostForm" USING HTTP-RESPONSE "/users" "name=&email=&role=member"
     CALL "AssertRedirect" USING HTTP-RESPONSE "/users/create"
 
     CALL "It" USING "stops a long list at a whole row and says so"
@@ -210,7 +210,7 @@ PROCEDURE DIVISION.
                "%40example.com&role=member" DELIMITED BY SIZE
             INTO WS-BODY
         END-STRING
-        CALL "Post" USING HTTP-RESPONSE "/users" WS-BODY
+        CALL "PostForm" USING HTTP-RESPONSE "/users" WS-BODY
     END-PERFORM
     CALL "AssertStatus" USING HTTP-RESPONSE "302"
     CALL "Get" USING HTTP-RESPONSE "/users"

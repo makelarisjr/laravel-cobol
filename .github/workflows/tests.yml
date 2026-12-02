@@ -26,3 +26,11 @@ jobs:
         run: ./artisan test
       - name: Test the generators
         run: sh tests/generators.sh
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and smoke-test the image
+        run: sh tests/docker.sh

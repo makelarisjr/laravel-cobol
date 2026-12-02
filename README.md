@@ -45,6 +45,10 @@ any missing table when it starts.
   any other `APP_*`, `DB_*` or `SESSION_*` variable reaches the app.
 - **Artisan** works inside the container: `docker exec <container> ./artisan down`.
 
+`sh tests/docker.sh` builds the image, starts a container and checks it over
+HTTP: pages, CSS, a form and its CSRF token, maintenance mode, and data that
+survives a restart. CI runs it on every push.
+
 ## How a request flows
 
 ```
@@ -240,7 +244,7 @@ and the form is ordinary Blade:
   `AssertRedirect`, `AssertSessionHasErrors`, header assertions, a separate test
   database and session directory, and `RefreshDatabase`.
   `sh tests/generators.sh` checks that generated models build and work, in a
-  scratch copy of the app.
+  scratch copy of the app, and `sh tests/docker.sh` checks the Docker image.
 
 ## COBOL-specific safeguards
 

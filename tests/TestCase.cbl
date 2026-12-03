@@ -2,8 +2,8 @@
 *> TestCase.cbl: Pest-style helpers.
 *>   It               start a test:  it('does something'). Like a
 *>                    fresh Laravel app per test, it empties the
-*>                    rate limiter, puts the clock back and forgets
-*>                    any Http fakes.
+*>                    rate limiter, puts the clock back, forgets
+*>                    any Http fakes and empties the log.
 *>   Skip             ->skip('reason'): the test can't run here
 *>   Get, PostForm    send a request through the Kernel, in-process,
 *>                    with the session cookie, like a browser. PostForm
@@ -61,6 +61,11 @@
 *>   HttpAssertNotSent     Http::assertNotSent()
 *>   HttpAssertSentCount   Http::assertSentCount(2)
 *>   HttpAssertNothingSent Http::assertNothingSent()
+*>   AssertLogged     Log::spy() ... shouldHaveReceived('error'): an
+*>                    entry of this level contains the text
+*>   AssertNotLogged  ...or none does
+*>   AssertNothingLogged  the log is empty
+*>   LogFlush         empty the log (It does, before every test)
 *>   FinishTest       report the test that is running (✓, ⨯ or -)
 *> ===============================================================
 
@@ -79,6 +84,7 @@ PROCEDURE DIVISION USING L-DESCRIPTION.
     CALL "RateLimiterStore" USING "flush" " " WS-ATTEMPTS WS-RESET-AT
     CALL "Clock" USING "back" WS-SECONDS
     CALL "HttpFakeReset"
+    CALL "LogFlush"
     MOVE SPACES TO TS-IP TS-AUTHORIZATION TS-ACCEPT TS-CONTENT-TYPE
                    TS-REQUESTED-WITH
     MOVE "Y" TO TS-IN-TEST
@@ -1535,3 +1541,189 @@ PROCEDURE DIVISION USING HTTP-RESPONSE.
     END-IF
     GOBACK.
 END PROGRAM AssertNoContent.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. LogFlush.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-PATH                      PIC X(256).
+PROCEDURE DIVISION.
+    CALL "Env" USING "LOG_PATH" "storage/logs/laravel.log" WS-PATH
+    CALL "CBL_DELETE_FILE" USING WS-PATH
+    MOVE 0 TO RETURN-CODE
+    GOBACK.
+END PROGRAM LogFlush.
+
+
+*> LogEntries: does the log hold an entry of this level containing
+*> the text? An entry starts "[2026-12-03 20:56:48] env.LEVEL: " and
+*> runs until the next one, so a message's later lines count too.
+*> A blank level matches any entry; a blank text, any of its level.
+IDENTIFICATION DIVISION.
+PROGRAM-ID. LogEntries.
+ENVIRONMENT DIVISION.
+INPUT-OUTPUT SECTION.
+FILE-CONTROL.
+    SELECT OPTIONAL LOG-FILE ASSIGN TO DYNAMIC WS-PATH
+        ORGANIZATION LINE SEQUENTIAL
+        FILE STATUS WS-FS.
+DATA DIVISION.
+FILE SECTION.
+FD LOG-FILE.
+01 LOG-LINE                     PIC X(8192).
+WORKING-STORAGE SECTION.
+01 WS-FS                        PIC XX.
+01 WS-PATH                      PIC X(256).
+01 WS-WANTED                    PIC X(16).
+01 WS-CURRENT                   PIC X(16).
+01 WS-DOT                       PIC 9(4) COMP.
+01 WS-COLON                     PIC 9(4) COMP.
+01 WS-LEN                       PIC 9(4) COMP.
+01 WS-COUNT                     PIC 9(8) COMP.
+LINKAGE SECTION.
+01 L-LEVEL                      PIC X ANY LENGTH.
+01 L-TEXT                       PIC X ANY LENGTH.
+01 L-FOUND                      PIC X.
+01 L-ANY                        PIC X.
+01 L-FIRST                      PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-LEVEL L-TEXT L-FOUND L-ANY L-FIRST.
+    *> L-FOUND: a matching entry. L-ANY: the log has any line at
+    *> all, the first of which is in L-FIRST.
+    MOVE "N" TO L-FOUND L-ANY
+    MOVE SPACES TO L-FIRST WS-CURRENT
+    MOVE FUNCTION UPPER-CASE(FUNCTION TRIM(L-LEVEL)) TO WS-WANTED
+    CALL "Env" USING "LOG_PATH" "storage/logs/laravel.log" WS-PATH
+    OPEN INPUT LOG-FILE
+    IF WS-FS(1:1) NOT = "0"
+        GOBACK
+    END-IF
+    PERFORM UNTIL EXIT
+        READ LOG-FILE
+            AT END EXIT PERFORM
+        END-READ
+        IF L-ANY = "N"
+            MOVE "Y" TO L-ANY
+            MOVE LOG-LINE TO L-FIRST
+        END-IF
+        IF LOG-LINE(1:1) = "[" AND LOG-LINE(21:2) = "] "
+            *> A new entry: its level is between the first "." and
+            *> ": " after the time
+            MOVE 0 TO WS-DOT WS-COLON
+            INSPECT LOG-LINE(23:) TALLYING WS-DOT
+                FOR CHARACTERS BEFORE INITIAL "."
+            INSPECT LOG-LINE(23:) TALLYING WS-COLON
+                FOR CHARACTERS BEFORE INITIAL ": "
+            MOVE SPACES TO WS-CURRENT
+            IF WS-COLON > WS-DOT + 1
+                MOVE LOG-LINE(23 + WS-DOT + 1:WS-COLON - WS-DOT - 1)
+                    TO WS-CURRENT
+            END-IF
+        END-IF
+        IF WS-WANTED = SPACES OR WS-CURRENT = WS-WANTED
+            IF L-TEXT = SPACES
+                MOVE "Y" TO L-FOUND
+                EXIT PERFORM
+            END-IF
+            MOVE FUNCTION LENGTH(FUNCTION TRIM(L-TEXT TRAILING))
+                TO WS-LEN
+            MOVE 0 TO WS-COUNT
+            INSPECT LOG-LINE TALLYING WS-COUNT
+                FOR ALL L-TEXT(1:WS-LEN)
+            IF WS-COUNT > 0
+                MOVE "Y" TO L-FOUND
+                EXIT PERFORM
+            END-IF
+        END-IF
+    END-PERFORM
+    CLOSE LOG-FILE
+    GOBACK.
+END PROGRAM LogEntries.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertLogged.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-FOUND                     PIC X.
+01 WS-ANY                       PIC X.
+01 WS-FIRST                     PIC X(200).
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+01 L-LEVEL                      PIC X ANY LENGTH.
+01 L-TEXT                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-LEVEL L-TEXT.
+    ADD 1 TO TS-ASSERTIONS
+    CALL "LogEntries" USING L-LEVEL L-TEXT WS-FOUND WS-ANY WS-FIRST
+    IF WS-FOUND = "N"
+        MOVE SPACES TO WS-MESSAGE
+        IF WS-ANY = "N"
+            STRING "Expected a [" FUNCTION TRIM(L-LEVEL)
+                   "] log entry containing [" FUNCTION TRIM(L-TEXT)
+                   "], but nothing was logged."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        ELSE
+            STRING "Expected a [" FUNCTION TRIM(L-LEVEL)
+                   "] log entry containing [" FUNCTION TRIM(L-TEXT)
+                   "]. The log starts: " FUNCTION TRIM(WS-FIRST)
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        END-IF
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM AssertLogged.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertNotLogged.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-FOUND                     PIC X.
+01 WS-ANY                       PIC X.
+01 WS-FIRST                     PIC X(200).
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+01 L-LEVEL                      PIC X ANY LENGTH.
+01 L-TEXT                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-LEVEL L-TEXT.
+    ADD 1 TO TS-ASSERTIONS
+    CALL "LogEntries" USING L-LEVEL L-TEXT WS-FOUND WS-ANY WS-FIRST
+    IF WS-FOUND = "Y"
+        MOVE SPACES TO WS-MESSAGE
+        STRING "Expected no [" FUNCTION TRIM(L-LEVEL)
+               "] log entry containing [" FUNCTION TRIM(L-TEXT)
+               "], but there is one."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM AssertNotLogged.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertNothingLogged.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-FOUND                     PIC X.
+01 WS-ANY                       PIC X.
+01 WS-FIRST                     PIC X(200).
+01 WS-MESSAGE                   PIC X(300).
+PROCEDURE DIVISION.
+    ADD 1 TO TS-ASSERTIONS
+    CALL "LogEntries" USING " " " " WS-FOUND WS-ANY WS-FIRST
+    IF WS-ANY = "Y"
+        MOVE SPACES TO WS-MESSAGE
+        STRING "Expected nothing logged, but the log starts: "
+               FUNCTION TRIM(WS-FIRST)
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM AssertNothingLogged.

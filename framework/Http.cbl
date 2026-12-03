@@ -889,6 +889,11 @@ PROCEDURE DIVISION USING HTTP-RESPONSE L-STATUS L-MESSAGE.
     IF WS-MESSAGE = SPACES
         CALL "StatusText" USING RES-STATUS WS-MESSAGE
     END-IF
+    *> A 500 stands in for an exception Laravel's handler would
+    *> report: it goes in the log, as report() would write it
+    IF WS-STATUS = "500"
+        CALL "LogError" USING WS-MESSAGE
+    END-IF
     *> An API client gets {"message": "Not Found"}, as Laravel renders
     *> an exception for a request that expects JSON
     IF RES-ERRORS-AS-JSON

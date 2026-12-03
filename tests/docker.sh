@@ -278,6 +278,13 @@ else
     show "$code"
 fi
 
+if docker exec "$NAME" sh -c 'test -d storage/logs && test -w storage/logs'; then
+    pass "the log's directory is there, and the app can write to it"
+else
+    fail "the log's directory is there, and the app can write to it"
+    show "$(docker exec "$NAME" ls -la storage 2>&1)"
+fi
+
 user=$(docker exec "$NAME" id -un)
 if [ "$user" = www-data ]; then
     pass "it runs as www-data"

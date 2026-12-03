@@ -13,6 +13,8 @@ storage/framework/sessions/*
 storage/framework/cache/*
 !storage/framework/cache/.gitkeep
 storage/framework/down
+storage/logs/*
+!storage/logs/.gitkeep
 
 # Local settings stay local: pass them with `docker run -e`
 .env

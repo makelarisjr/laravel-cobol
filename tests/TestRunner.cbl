@@ -26,8 +26,9 @@ COPY "testing.cpy".
 01 WS-PTR                       PIC 9(4) COMP.
 01 WS-ASSERTIONS-EDIT           PIC Z(5)9.
 PROCEDURE DIVISION.
-    *> Like phpunit.xml: the tests get a database and sessions of
-    *> their own
+    *> Like phpunit.xml: the tests run as APP_ENV=testing, and get a
+    *> database and sessions of their own
+    SET ENVIRONMENT "APP_ENV" TO "testing"
     SET ENVIRONMENT "DB_PATH" TO "storage/testing"
     SET ENVIRONMENT "SESSION_PATH" TO "storage/testing"
     *> ...and cheap password hashes (1 MiB, one pass), as phpunit.xml
@@ -37,6 +38,10 @@ PROCEDURE DIVISION.
     *> ...and a cache in memory (CACHE_STORE=array), which It empties
     *> before every test
     SET ENVIRONMENT "CACHE_STORE" TO "array"
+    *> ...and a log of their own, which It empties before every test
+    SET ENVIRONMENT "LOG_CHANNEL" TO "single"
+    SET ENVIRONMENT "LOG_PATH" TO "storage/testing/laravel.log"
+    SET ENVIRONMENT "LOG_LEVEL" TO "debug"
     MOVE 0 TO TS-PASSED TS-FAILED TS-SKIPPED TS-ASSERTIONS
     MOVE "N" TO TS-IN-TEST
     OPEN INPUT SUITES-FILE

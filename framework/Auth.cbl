@@ -123,6 +123,10 @@ PROCEDURE DIVISION USING L-RESULT.
                 MOVE MC-ID TO AUTH-ID
                 MOVE MC-RECORD TO AUTH-RECORD
             END-IF
+            *> Not a guest's fault: say why nobody could be found
+            IF MC-ERROR NOT = SPACES
+                CALL "LogError" USING MC-ERROR
+            END-IF
         END-IF
     END-IF
     IF AUTH-ID = SPACES

@@ -47,9 +47,9 @@ COPY docker/lighttpd.conf /etc/lighttpd/lighttpd.conf
 COPY docker/cgi-env.sh docker/entrypoint.sh docker/hide-libxml-warning.sh ./docker/
 
 # storage/ is the only place the app writes: tables, sessions, rate
-# limits, and the maintenance flag
+# limits, the maintenance flag and the log
 RUN mkdir -p storage/database storage/framework/sessions \
-        storage/framework/cache \
+        storage/framework/cache storage/logs \
     && chown -R www-data:www-data storage
 VOLUME /app/storage
 

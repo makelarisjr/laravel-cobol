@@ -17,7 +17,7 @@ cp .env.example .env              # optional: every setting has a default
 make                              # builds public/index.cgi, ./artisan, build/run-tests
 ./artisan migrate                 # creates the tables in storage/database
 ./artisan serve                   # http://127.0.0.1:8000 (needs python3); register at /register
-./artisan test                    # 169 feature tests
+./artisan test                    # 180 feature tests
 sh tests/http.sh                  # 11 more, over real HTTP (needs curl and python3)
 ```
 
@@ -44,11 +44,12 @@ tests, so a failing test stops it. The container runs as `www-data` and creates
 any missing table when it starts.
 
 - **Data** lives in `/app/storage` (tables, sessions, rate limits, the
-  maintenance flag): keep it on a volume. A bind-mounted directory must be writable by `www-data`
+  maintenance flag, the log): keep it on a volume. A bind-mounted directory must be writable by `www-data`
   (uid 33).
 - **Settings** come from `docker run -e`: `APP_NAME`, `SESSION_LIFETIME`, and
-  any other `APP_*`, `DB_*`, `SESSION_*`, `ARGON_*`, `CACHE_*` or `SANCTUM_*`
-  variable reaches the app.
+  any other `APP_*`, `AUTH_*`, `DB_*`, `SESSION_*`, `ARGON_*`, `CACHE_*`,
+  `SANCTUM_*` or `LOG_*` variable reaches the app. `LOG_CHANNEL=stderr` sends
+  the log to `docker logs`.
 - **Artisan** works inside the container: `docker exec <container> ./artisan down`.
 
 `sh tests/docker.sh` builds the image, starts a container and checks it over
@@ -105,6 +106,8 @@ Laravel's `public/index.php` finds the app in `__DIR__.'/../'`.
 | `Http::` (the HTTP client)           | `framework/HttpClient.cbl`, `framework/copybooks/httpclient.cpy` |
 | `vendor/laravel/framework`           | `framework/`                                           |
 | `.env`, `env()`                      | `.env`, `CALL "Env"`                                   |
+| `Log::`, `config/logging.php`        | `framework/Log.cbl`; `LOG_CHANNEL`, `LOG_PATH`, `LOG_LEVEL` in `.env` |
+| `storage/logs/laravel.log`           | `storage/logs/laravel.log`                             |
 | `php artisan`                        | `./artisan`                                            |
 | `tests/Feature`, Pest                | `tests/Feature/**/*Test.cbl`, `tests/TestCase.cbl`     |
 
@@ -317,7 +320,7 @@ echo "AUTH_MODEL=Device" >> .env
 
 and requests with that token through `auth:sanctum` are that device's, for
 `AuthId`. If no program has the name, `auth:sanctum` answers 500 and says so,
-and the session guard sees only guests.
+and the session guard sees only guests and logs why.
 
 ## Rate limiting
 
@@ -558,6 +561,43 @@ no fake matches is sent for real unless stray requests are prevented.
 and runs the tests against it, so `HttpClientCurlTest` sends real requests
 through curl; under a plain `./artisan test` that suite is skipped.
 
+## Logging
+
+The `Log` facade, with Laravel's `single` channel:
+
+```cobol
+    CALL "LogError" USING "Payment failed for order 42."   *> Log::error(...)
+    CALL "LogInfo" USING WS-MESSAGE                         *> Log::info($message)
+    CALL "Log" USING "critical" WS-MESSAGE                  *> Log::critical(...)
+```
+
+`LogWarning` and `LogDebug` are there too, and `Log` takes any of the eight
+levels: emergency, alert, critical, error, warning, notice, info, debug. A
+line is what Laravel writes to `storage/logs/laravel.log`:
+
+```
+[2026-12-03 20:56:48] production.ERROR: Payment failed for order 42.
+```
+
+The time is UTC and the environment is `APP_ENV`. A message keeps its line
+breaks. `LOG_LEVEL` leaves out the levels below it, `LOG_PATH` moves the file,
+and `LOG_CHANNEL` picks `single` (the default), `stderr` (for a container's
+logs) or `null`. Lines are appended, so requests and commands logging at once
+don't overwrite each other.
+
+As in Laravel, a server error is reported: every 500 an app answers, with
+`Abort` or because something failed (a missing table, a half-written JSON
+body), puts its message in the log. A 404 or a 403 doesn't.
+
+Tests get a log of their own in `storage/testing`, emptied before every test,
+and can check it:
+
+```cobol
+    CALL "AssertLogged" USING "error" "Payment failed"   *> Log::shouldHaveReceived('error')
+    CALL "AssertNotLogged" USING "error" "Payment failed"
+    CALL "AssertNothingLogged"
+```
+
 ## What was ported
 
 - **Routing**: `{id}` parameters, first match wins, 404, and 405 (with an
@@ -586,6 +626,9 @@ through curl; under a plain `./artisan test` that suite is skipped.
   `guests|users`), its headers and 429 response, and the `RateLimiter` facade:
   `hit`, `tooManyAttempts`, `attempts`, `remaining`, `availableIn`, `clear`.
   The cache has a file store and an array store.
+- **Logging**: `Log::emergency` to `Log::debug`, the `single`, `stderr` and
+  `null` channels, `LOG_LEVEL`, Monolog's line format, and 500s reported to the
+  log.
 - **HTTP client**: `Http::get`, `head`, `post`, `put`, `patch`, `delete` and
   `send`; `baseUrl`, `withHeaders`, `withToken`, `withBasicAuth`, `accept`,
   `acceptJson`, `withUserAgent`, `asJson`, `asForm`, `withBody`, `timeout`,
@@ -691,6 +734,8 @@ nested array or object counting as its JSON text. A JSON response nests up to
 The HTTP client sends up to 16 headers and 32 data values of up to 1 KB each,
 in a URL of up to 2 KB or a body of up to 64 KB. It reads up to 48 response
 headers and a 64 KB body. Each request starts a curl process.
+
+A log message is cut at 8,000 characters, and the line says `[truncated]`.
 
 Rate limits count the address the connection comes from (`REMOTE_ADDR`). Behind
 a reverse proxy, or anything else that forwards connections, every guest has the

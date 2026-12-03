@@ -5,6 +5,10 @@
 *>   CALL "Clock" USING "freeze" WS-SECONDS   $this->freezeTime()
 *>   CALL "Clock" USING "travel" WS-SECONDS   $this->travel(n)->seconds()
 *>   CALL "Clock" USING "back" WS-SECONDS     $this->travelBack()
+*>   CALL "DateTimeString" USING WS-SECONDS WS-TEXT
+*>                    Carbon::createFromTimestamp($s)->toDateTimeString():
+*>                    "2026-12-03 20:56:48", in UTC (config/app.php's
+*>                    default timezone)
 *> ===============================================================
 IDENTIFICATION DIVISION.
 PROGRAM-ID. Clock.
@@ -67,3 +71,31 @@ REAL-TIME.
         END-IF
     END-IF.
 END PROGRAM Clock.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. DateTimeString.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-DAYS                      PIC 9(9).
+01 WS-REST                      PIC 9(9).
+01 WS-DATE                      PIC 9(8).
+01 WS-HH                        PIC 99.
+01 WS-MM                        PIC 99.
+01 WS-SS                        PIC 99.
+LINKAGE SECTION.
+01 L-SECONDS                    PIC 9(12).
+01 L-TEXT                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-SECONDS L-TEXT.
+    DIVIDE L-SECONDS BY 86400 GIVING WS-DAYS REMAINDER WS-REST
+    COMPUTE WS-DATE = FUNCTION DATE-OF-INTEGER(
+        WS-DAYS + FUNCTION INTEGER-OF-DATE(19700101))
+    DIVIDE WS-REST BY 3600 GIVING WS-HH REMAINDER WS-REST
+    DIVIDE WS-REST BY 60 GIVING WS-MM REMAINDER WS-SS
+    MOVE SPACES TO L-TEXT
+    STRING WS-DATE(1:4) "-" WS-DATE(5:2) "-" WS-DATE(7:2) " "
+           WS-HH ":" WS-MM ":" WS-SS
+        DELIMITED BY SIZE INTO L-TEXT
+    END-STRING
+    GOBACK.
+END PROGRAM DateTimeString.

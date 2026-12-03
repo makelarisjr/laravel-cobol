@@ -9,6 +9,10 @@
 *>                    Carbon::createFromTimestamp($s)->toDateTimeString():
 *>                    "2026-12-03 20:56:48", in UTC (config/app.php's
 *>                    default timezone)
+*>   CALL "Microtime" USING WS-MICROS
+*>                    microtime(true), in whole microseconds: the real
+*>                    clock, for how long something took (tests'
+*>                    FreezeTime and Travel don't move it)
 *> ===============================================================
 IDENTIFICATION DIVISION.
 PROGRAM-ID. Clock.
@@ -99,3 +103,28 @@ PROCEDURE DIVISION USING L-SECONDS L-TEXT.
     END-STRING
     GOBACK.
 END PROGRAM DateTimeString.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. Microtime.
+ENVIRONMENT DIVISION.
+CONFIGURATION SECTION.
+SPECIAL-NAMES.
+    CALL-CONVENTION 8 IS STATIC-LINK.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+*> struct timespec on 64-bit macOS and Linux: two 8-byte integers
+01 WS-TIMESPEC.
+    05 WS-TV-SEC                USAGE BINARY-DOUBLE.
+    05 WS-TV-NSEC               USAGE BINARY-DOUBLE.
+*> CLOCK_REALTIME is 0 on both
+01 WS-CLOCK-ID                  USAGE BINARY-LONG VALUE 0.
+01 WS-RESULT                    USAGE BINARY-LONG.
+LINKAGE SECTION.
+01 L-MICROS                     PIC 9(18).
+PROCEDURE DIVISION USING L-MICROS.
+    CALL STATIC-LINK "clock_gettime" USING BY VALUE WS-CLOCK-ID
+        BY REFERENCE WS-TIMESPEC RETURNING WS-RESULT
+    COMPUTE L-MICROS = WS-TV-SEC * 1000000 + WS-TV-NSEC / 1000
+    GOBACK.
+END PROGRAM Microtime.

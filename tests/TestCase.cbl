@@ -3,7 +3,8 @@
 *>   It               start a test:  it('does something'). Like a
 *>                    fresh Laravel app per test, it empties the
 *>                    rate limiter, puts the clock back, forgets
-*>                    any Http and Process fakes and empties the log.
+*>                    any Http, Process and Queue fakes and empties
+*>                    the log.
 *>   Skip             ->skip('reason'): the test can't run here
 *>   Get, PostForm    send a request through the Kernel, in-process,
 *>                    with the session cookie, like a browser. PostForm
@@ -69,6 +70,18 @@
 *>   ProcessAssertNotRan      Process::assertNotRan()
 *>   ProcessAssertRanTimes    Process::assertRanTimes('git *', 2)
 *>   ProcessAssertNothingRan  Process::assertNothingRan()
+*>   QueueAssertPushed       Queue::assertPushed(ProcessPodcast::class)
+*>   QueueAssertPushedOn     Queue::assertPushedOn('podcasts', ...)
+*>   QueueAssertPushedTimes  Queue::assertPushed(..., 2)
+*>   QueueAssertPushedWith   ...pushed with this data
+*>   QueueAssertNotPushed    Queue::assertNotPushed()
+*>   QueueAssertNothingPushed  Queue::assertNothingPushed()
+*>   RunJob           $job->withFakeQueueInteractions()->handle(). Then:
+*>     JobAssertReleased, JobAssertNotReleased, JobAssertFailed,
+*>     JobAssertNotFailed  $job->assertReleased(30) and the rest
+*>     JobAssertThrew       it threw (JobThrow) this message
+*>   QueueWork        $this->artisan('queue:work --stop-when-empty'),
+*>                    quietly, in this process
 *>   AssertLogged     Log::spy() ... shouldHaveReceived('error'): an
 *>                    entry of this level contains the text
 *>   AssertNotLogged  ...or none does
@@ -93,6 +106,7 @@ PROCEDURE DIVISION USING L-DESCRIPTION.
     CALL "Clock" USING "back" WS-SECONDS
     CALL "HttpFakeReset"
     CALL "ProcessFakeReset"
+    CALL "QueueFakeReset"
     CALL "LogFlush"
     MOVE SPACES TO TS-IP TS-AUTHORIZATION TS-ACCEPT TS-CONTENT-TYPE
                    TS-REQUESTED-WITH
@@ -1976,3 +1990,393 @@ PROCEDURE DIVISION USING L-INPUT.
     END-IF
     GOBACK.
 END PROGRAM ProcessAssertRanWithInput.
+
+
+*> ---- Queue::fake() assertions ---------------------------------------
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. QueueAssertPushedTimes.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "queuefake.cpy".
+01 WS-COUNT                     PIC 9(4) COMP.
+01 WS-EXPECTED                  PIC Z(3)9.
+01 WS-ACTUAL                    PIC Z(3)9.
+01 WS-MESSAGE                   PIC X(300).
+01 I                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-JOB                        PIC X ANY LENGTH.
+01 L-TIMES                      PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-JOB L-TIMES.
+    *> Queue::assertPushed(ProcessPodcast::class, 2). A blank job
+    *> counts every job: Queue::assertCount(2).
+    ADD 1 TO TS-ASSERTIONS
+    MOVE 0 TO WS-COUNT
+    IF L-JOB = SPACES
+        MOVE QF-PUSHED-COUNT TO WS-COUNT
+    ELSE
+        PERFORM VARYING I FROM 1 BY 1 UNTIL I > QF-PUSHED-COUNT OR I > 32
+            IF QF-PUSHED-JOB(I) = L-JOB
+                ADD 1 TO WS-COUNT
+            END-IF
+        END-PERFORM
+    END-IF
+    MOVE FUNCTION NUMVAL(L-TIMES) TO WS-EXPECTED
+    MOVE WS-COUNT TO WS-ACTUAL
+    IF WS-EXPECTED NOT = WS-ACTUAL
+        MOVE SPACES TO WS-MESSAGE
+        IF L-JOB = SPACES
+            STRING "Expected " FUNCTION TRIM(WS-EXPECTED)
+                   " jobs to be pushed, but found " FUNCTION TRIM(WS-ACTUAL)
+                   " instead."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        ELSE
+            STRING "The expected [" FUNCTION TRIM(L-JOB)
+                   "] job was pushed " FUNCTION TRIM(WS-ACTUAL)
+                   " times instead of " FUNCTION TRIM(WS-EXPECTED)
+                   " times."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        END-IF
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM QueueAssertPushedTimes.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. QueueAssertPushed.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "queuefake.cpy".
+01 WS-MESSAGE                   PIC X(300).
+01 I                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-JOB                        PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-JOB.
+    *> Queue::assertPushed(ProcessPodcast::class)
+    ADD 1 TO TS-ASSERTIONS
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > QF-PUSHED-COUNT OR I > 32
+        IF QF-PUSHED-JOB(I) = L-JOB
+            GOBACK
+        END-IF
+    END-PERFORM
+    MOVE SPACES TO WS-MESSAGE
+    STRING "The expected [" FUNCTION TRIM(L-JOB) "] job was not pushed."
+        DELIMITED BY SIZE INTO WS-MESSAGE
+    END-STRING
+    CALL "RecordFailure" USING WS-MESSAGE
+    GOBACK.
+END PROGRAM QueueAssertPushed.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. QueueAssertPushedOn.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "queuefake.cpy".
+01 WS-MESSAGE                   PIC X(300).
+01 I                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-QUEUE                      PIC X ANY LENGTH.
+01 L-JOB                        PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-QUEUE L-JOB.
+    *> Queue::assertPushedOn('podcasts', ProcessPodcast::class)
+    ADD 1 TO TS-ASSERTIONS
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > QF-PUSHED-COUNT OR I > 32
+        IF QF-PUSHED-JOB(I) = L-JOB AND QF-PUSHED-QUEUE(I) = L-QUEUE
+            GOBACK
+        END-IF
+    END-PERFORM
+    MOVE SPACES TO WS-MESSAGE
+    STRING "The expected [" FUNCTION TRIM(L-JOB)
+           "] job was not pushed to the [" FUNCTION TRIM(L-QUEUE)
+           "] queue."
+        DELIMITED BY SIZE INTO WS-MESSAGE
+    END-STRING
+    CALL "RecordFailure" USING WS-MESSAGE
+    GOBACK.
+END PROGRAM QueueAssertPushedOn.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. QueueAssertPushedWith.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "queuefake.cpy".
+01 WS-DATA                      PIC X(512).
+01 WS-MESSAGE                   PIC X(300).
+01 I                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-JOB                        PIC X ANY LENGTH.
+01 L-DATA                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-JOB L-DATA.
+    *> Queue::assertPushed(ProcessPodcast::class, fn ($job) =>
+    *> $job->podcast->is($podcast)): one was pushed with this data
+    ADD 1 TO TS-ASSERTIONS
+    MOVE L-DATA TO WS-DATA
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > QF-PUSHED-COUNT OR I > 32
+        IF QF-PUSHED-JOB(I) = L-JOB AND QF-PUSHED-DATA(I) = WS-DATA
+            GOBACK
+        END-IF
+    END-PERFORM
+    MOVE SPACES TO WS-MESSAGE
+    STRING "The expected [" FUNCTION TRIM(L-JOB)
+           "] job was not pushed with [" FUNCTION TRIM(WS-DATA) "]."
+        DELIMITED BY SIZE INTO WS-MESSAGE
+    END-STRING
+    CALL "RecordFailure" USING WS-MESSAGE
+    GOBACK.
+END PROGRAM QueueAssertPushedWith.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. QueueAssertNotPushed.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "queuefake.cpy".
+01 WS-MESSAGE                   PIC X(300).
+01 I                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-JOB                        PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-JOB.
+    *> Queue::assertNotPushed(ProcessPodcast::class)
+    ADD 1 TO TS-ASSERTIONS
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > QF-PUSHED-COUNT OR I > 32
+        IF QF-PUSHED-JOB(I) = L-JOB
+            MOVE SPACES TO WS-MESSAGE
+            STRING "The unexpected [" FUNCTION TRIM(L-JOB)
+                   "] job was pushed."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+            CALL "RecordFailure" USING WS-MESSAGE
+            GOBACK
+        END-IF
+    END-PERFORM
+    GOBACK.
+END PROGRAM QueueAssertNotPushed.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. QueueAssertNothingPushed.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "queuefake.cpy".
+01 WS-MESSAGE                   PIC X(300).
+01 WS-PTR                       PIC 9(4) COMP.
+01 I                            PIC 9(4) COMP.
+PROCEDURE DIVISION.
+    *> Queue::assertNothingPushed()
+    ADD 1 TO TS-ASSERTIONS
+    IF QF-PUSHED-COUNT = 0
+        GOBACK
+    END-IF
+    MOVE SPACES TO WS-MESSAGE
+    MOVE 1 TO WS-PTR
+    STRING "The following jobs were pushed unexpectedly:"
+        DELIMITED BY SIZE INTO WS-MESSAGE WITH POINTER WS-PTR
+    END-STRING
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > QF-PUSHED-COUNT OR I > 32
+        STRING " " FUNCTION TRIM(QF-PUSHED-JOB(I))
+            DELIMITED BY SIZE INTO WS-MESSAGE WITH POINTER WS-PTR
+            ON OVERFLOW EXIT PERFORM
+        END-STRING
+    END-PERFORM
+    CALL "RecordFailure" USING WS-MESSAGE
+    GOBACK.
+END PROGRAM QueueAssertNothingPushed.
+
+
+*> ---- jobs, run by hand ----------------------------------------------
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. RunJob.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "queuefake.cpy".
+COPY "jobcontext.cpy".
+LINKAGE SECTION.
+01 L-JOB                        PIC X ANY LENGTH.
+01 L-DATA                       PIC X ANY LENGTH.
+01 L-ATTEMPTS                   PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-JOB L-DATA L-ATTEMPTS.
+    *> $job->withFakeQueueInteractions()->handle(): run the job's
+    *> handle as its Nth attempt (blank: the first), with no queue
+    *> behind it. JobAssertReleased and the rest then say what it did.
+    INITIALIZE JOB-CONTEXT
+    MOVE "handle" TO JC-OP
+    MOVE L-JOB TO JC-JOB
+    MOVE L-DATA TO JC-DATA
+    MOVE 1 TO JC-ATTEMPTS
+    IF L-ATTEMPTS NOT = SPACES
+        MOVE FUNCTION NUMVAL(L-ATTEMPTS) TO JC-ATTEMPTS
+    END-IF
+    CALL "StrUuid" USING JC-UUID
+    MOVE "default" TO JC-QUEUE
+    MOVE 1 TO JC-TRIES
+    CALL "JobCall" USING JOB-CONTEXT
+    MOVE "Y" TO QF-RAN
+    MOVE JC-RESULT TO QF-RAN-RESULT
+    MOVE JC-RELEASE-DELAY TO QF-RAN-RELEASE-DELAY
+    MOVE JC-EXCEPTION TO QF-RAN-EXCEPTION
+    GOBACK.
+END PROGRAM RunJob.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. JobAssertResult.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "queuefake.cpy".
+01 WS-EXPECTED                  PIC Z(5)9.
+01 WS-ACTUAL                    PIC Z(5)9.
+01 WS-MESSAGE                   PIC X(400).
+LINKAGE SECTION.
+01 L-RESULT                     PIC X ANY LENGTH.
+01 L-SHOULD                     PIC X.
+01 L-DETAIL                     PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-RESULT L-SHOULD L-DETAIL.
+    *> What JobAssertReleased and the rest share: did the job RunJob
+    *> ran end as L-RESULT ("released", "failed", "thrown"), and with
+    *> that delay or message, if one is given?
+    ADD 1 TO TS-ASSERTIONS
+    MOVE SPACES TO WS-MESSAGE
+    EVALUATE TRUE
+        WHEN QF-RAN NOT = "Y"
+            MOVE "No job has run: call RunJob first." TO WS-MESSAGE
+        WHEN L-SHOULD = "N" AND QF-RAN-RESULT = L-RESULT
+            STRING "Job was " FUNCTION TRIM(L-RESULT)
+                   " unexpectedly." DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        WHEN L-SHOULD = "N"
+            CONTINUE
+        WHEN QF-RAN-RESULT NOT = L-RESULT
+            EVALUATE L-RESULT
+                WHEN "thrown"
+                    MOVE "Job was expected to throw, but did not."
+                        TO WS-MESSAGE
+                WHEN "failed"
+                    MOVE "Job was expected to be manually failed, but was not failed."
+                        TO WS-MESSAGE
+                WHEN OTHER
+                    MOVE "Job was expected to be released, but was not released."
+                        TO WS-MESSAGE
+            END-EVALUATE
+        WHEN L-DETAIL = SPACES
+            CONTINUE
+        WHEN L-RESULT = "released"
+            MOVE FUNCTION NUMVAL(L-DETAIL) TO WS-EXPECTED
+            MOVE QF-RAN-RELEASE-DELAY TO WS-ACTUAL
+            IF WS-EXPECTED NOT = WS-ACTUAL
+                STRING "Expected job to be released with delay of ["
+                       FUNCTION TRIM(WS-EXPECTED) "] seconds, but was "
+                       "released with delay of [" FUNCTION TRIM(WS-ACTUAL)
+                       "] seconds."
+                    DELIMITED BY SIZE INTO WS-MESSAGE
+                END-STRING
+            END-IF
+        WHEN QF-RAN-EXCEPTION NOT = L-DETAIL AND L-RESULT = "failed"
+            STRING "Expected job to be manually failed with ["
+                   FUNCTION TRIM(L-DETAIL) "] but job failed with ["
+                   FUNCTION TRIM(QF-RAN-EXCEPTION) "]."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        WHEN QF-RAN-EXCEPTION NOT = L-DETAIL
+            STRING "Expected job to throw ["
+                   FUNCTION TRIM(L-DETAIL) "] but it threw ["
+                   FUNCTION TRIM(QF-RAN-EXCEPTION) "]."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+    END-EVALUATE
+    IF WS-MESSAGE NOT = SPACES
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM JobAssertResult.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. JobAssertReleased.
+DATA DIVISION.
+LINKAGE SECTION.
+01 L-DELAY                      PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-DELAY.
+    *> $job->assertReleased(delay: 30); a blank delay is any delay
+    CALL "JobAssertResult" USING "released" "Y" L-DELAY
+    GOBACK.
+END PROGRAM JobAssertReleased.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. JobAssertNotReleased.
+PROCEDURE DIVISION.
+    *> $job->assertNotReleased()
+    CALL "JobAssertResult" USING "released" "N" " "
+    GOBACK.
+END PROGRAM JobAssertNotReleased.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. JobAssertFailed.
+DATA DIVISION.
+LINKAGE SECTION.
+01 L-MESSAGE                    PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-MESSAGE.
+    *> $job->assertFailed(): it called JobFail (with this message,
+    *> unless blank)
+    CALL "JobAssertResult" USING "failed" "Y" L-MESSAGE
+    GOBACK.
+END PROGRAM JobAssertFailed.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. JobAssertNotFailed.
+PROCEDURE DIVISION.
+    *> $job->assertNotFailed()
+    CALL "JobAssertResult" USING "failed" "N" " "
+    GOBACK.
+END PROGRAM JobAssertNotFailed.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. JobAssertThrew.
+DATA DIVISION.
+LINKAGE SECTION.
+01 L-MESSAGE                    PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-MESSAGE.
+    *> $this->expectExceptionMessage('...'): it called JobThrow (with
+    *> this message, unless blank)
+    CALL "JobAssertResult" USING "thrown" "Y" L-MESSAGE
+    GOBACK.
+END PROGRAM JobAssertThrew.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. QueueWork.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "console.cpy".
+01 WS-LINE                      PIC X(512).
+LINKAGE SECTION.
+01 L-OPTIONS                    PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-OPTIONS.
+    *> $this->artisan('queue:work --stop-when-empty'): the real
+    *> worker, in this process, without its output. Give it --once or
+    *> --stop-when-empty, or it never stops.
+    INITIALIZE CONSOLE-INPUT
+    MOVE SPACES TO WS-LINE
+    STRING "queue:work " L-OPTIONS " --quiet"
+        DELIMITED BY SIZE INTO WS-LINE
+    END-STRING
+    CALL "ConsoleParseLine" USING CONSOLE-INPUT WS-LINE
+    CALL "QueueWorker" USING CONSOLE-INPUT
+    GOBACK.
+END PROGRAM QueueWork.

@@ -5,8 +5,9 @@ Laravel, ported to COBOL (GnuCOBOL 3.2).
 It has routing, middleware, controllers, Blade templates, sessions, CSRF
 protection, forms with validation and old input, authentication with Argon2id
 password hashing, JSON APIs with Sanctum's API tokens, rate limiting, an HTTP
-client for calling other APIs, models stored in indexed files, an `artisan`
-command line and Pest-style tests. The home page is Laravel 13's welcome page,
+client for calling other APIs, logging, running other programs, queued jobs
+with workers, models stored in indexed files, an `artisan` command line and
+Pest-style tests. The home page is Laravel 13's welcome page,
 rendered by COBOL.
 
 ## Quick start
@@ -17,7 +18,7 @@ cp .env.example .env              # optional: every setting has a default
 make                              # builds public/index.cgi, ./artisan, build/run-tests
 ./artisan migrate                 # creates the tables in storage/database
 ./artisan serve                   # http://127.0.0.1:8000 (needs python3); register at /register
-./artisan test                    # 210 feature tests
+./artisan test                    # 239 feature tests
 sh tests/http.sh                  # 11 more, over real HTTP (needs curl and python3)
 ```
 
@@ -48,14 +49,17 @@ any missing table when it starts.
   (uid 33).
 - **Settings** come from `docker run -e`: `APP_NAME`, `SESSION_LIFETIME`, and
   any other `APP_*`, `AUTH_*`, `DB_*`, `SESSION_*`, `ARGON_*`, `CACHE_*`,
-  `SANCTUM_*` or `LOG_*` variable reaches the app. `LOG_CHANNEL=stderr` sends
-  the log to `docker logs`.
+  `SANCTUM_*`, `LOG_*` or `QUEUE_*` variable reaches the app.
+  `LOG_CHANNEL=stderr` sends the log to `docker logs`.
 - **Artisan** works inside the container: `docker exec <container> ./artisan down`.
+- **Queue workers** are more containers of the same image, on the same volume:
+  `docker run -v laravel-cobol-storage:/app/storage laravel-cobol ./artisan queue:work`
+  (see [Queues](#queues)).
 
 `sh tests/docker.sh` builds the image, starts a container and checks it over
 HTTP: pages, CSS, registering, logging in and out, a form and its CSRF token,
-rate limits, an API token and requests that carry it, maintenance mode, and a
-login, a token and data that survive a restart. CI runs it on every push.
+rate limits, an API token and requests that carry it, maintenance mode, a
+queue worker, and a login, a token and data that survive a restart. CI runs it on every push.
 
 ## How a request flows
 
@@ -105,6 +109,10 @@ Laravel's `public/index.php` finds the app in `__DIR__.'/../'`.
 | Laravel Sanctum, `config/sanctum.php` | `framework/Sanctum.cbl`, `framework/PersonalAccessToken.cbl`; `SANCTUM_EXPIRATION` in `.env` |
 | `Http::` (the HTTP client)           | `framework/HttpClient.cbl`, `framework/copybooks/httpclient.cpy` |
 | `Process::`                          | `framework/Process.cbl`, `framework/copybooks/process.cpy` |
+| `app/Jobs/*.php`                     | `app/Jobs/*.cbl`, one program per job                  |
+| `dispatch()`, `Queue::`              | `framework/Queue.cbl`, `framework/copybooks/queue.cpy`, `jobcontext.cpy` |
+| `config/queue.php`, the `jobs` and `failed_jobs` tables | `QUEUE_CONNECTION`, `QUEUE_RETRY_AFTER` in `.env`; `framework/QueueStore.cbl` (`jobs.dat`, `failed_jobs.dat`) |
+| `queue:work` and the other `queue:` commands | `framework/QueueWorker.cbl`                    |
 | `vendor/laravel/framework`           | `framework/`                                           |
 | `.env`, `env()`                      | `.env`, `CALL "Env"`                                   |
 | `Log::`, `config/logging.php`        | `framework/Log.cbl`; `LOG_CHANNEL`, `LOG_PATH`, `LOG_LEVEL` in `.env` |
@@ -670,6 +678,125 @@ process `ProcessAssertRan` found, and `ProcessAssertNotRan` and
 `ProcessAssertNothingRan` check the opposite. As in Laravel, a process that no
 fake matches runs for real unless stray processes are prevented.
 
+## Queues
+
+Jobs, put on a queue and run later by a worker, with Laravel's database
+driver. A job is a program in `app/Jobs`, made with
+`./artisan make:job ProcessPodcast`:
+
+```cobol
+PROCEDURE DIVISION USING JOB-CONTEXT.
+    MOVE 3 TO JC-TRIES                     *> public $tries = 3;
+    MOVE 10 TO JC-BACKOFF                  *> public $backoff = 10;
+    MOVE JC-DATA TO PODCAST-RECORD
+    EVALUATE JC-OP
+        WHEN "handle"                      *> handle()
+            PERFORM PROCESS-PODCAST
+        WHEN "failed"                      *> failed($e): JC-EXCEPTION says why
+            PERFORM REPORT-FAILURE
+    END-EVALUATE
+    GOBACK.
+
+PROCESS-PODCAST.
+    ...
+    IF WS-UPLOAD-FAILED
+        CALL "JobThrow" USING JOB-CONTEXT "The upload failed."   *> throw new Exception(...)
+    END-IF.
+```
+
+It is dispatched with a record of up to 512 bytes, in any layout, which the
+job gets back in `JC-DATA`, the way a model's row travels in `MC-RECORD`:
+
+```cobol
+COPY "queue.cpy".
+...
+    INITIALIZE PENDING-JOB
+    CALL "JobOnQueue" USING PENDING-JOB "podcasts"   *> ProcessPodcast::dispatch($podcast)
+    CALL "JobDelay" USING PENDING-JOB "60"           *>   ->onQueue('podcasts')->delay(60)
+    CALL "Dispatch" USING PENDING-JOB "ProcessPodcast" PODCAST-RECORD
+    IF RETURN-CODE NOT = 0
+        *> It was not queued, and PJ-ERROR says why: no such program,
+        *> data that doesn't fit, a bad queue name
+    END-IF
+```
+
+A worker runs the jobs, in its own process:
+
+```sh
+./artisan queue:work                                    # until it is stopped
+./artisan queue:work --queue=podcasts,default --tries=3 --backoff=10
+./artisan queue:work --stop-when-empty                  # or --once, --max-jobs=100, --max-time=3600
+```
+
+It behaves as Laravel's does:
+
+- A job that throws (`JobThrow`) is released and tried again after its
+  backoff, until it has used its tries: the worker's `--tries` (1 by default),
+  or the job's own `JC-TRIES`. Then it goes to `failed_jobs` and its `failed`
+  runs. Each exception is reported to the log, with the job's name and uuid.
+- `JobRelease USING JOB-CONTEXT "30"` puts the job back for 30 seconds
+  (`$this->release(30)`), and the attempt counts. `JobFail` (`$this->fail()`)
+  fails it at once, however many tries it has left.
+- `--queue=podcasts,default` empties `podcasts` before it takes from `default`.
+  Within a queue, the oldest job goes first, once its delay is over.
+- A worker that dies in the middle of a job leaves it reserved. After
+  `QUEUE_RETRY_AFTER` seconds (90) another worker takes it again, and a job
+  taken more times than it may be tried fails with "ProcessPodcast has been
+  attempted too many times."
+- `./artisan queue:restart` stops every worker once its current job is done,
+  so whatever supervises it starts it again on the new build. In maintenance
+  mode workers rest, unless they were started with `--force`.
+- The output is Laravel's:
+  `2026-12-03 20:56:48 ProcessPodcast ........................ 12.34ms DONE`
+
+`queue:failed` lists the failed jobs, `queue:retry <uuid>` (or `all`, or
+`--queue=podcasts`) puts them back on their queues, and `queue:forget <uuid>`
+and `queue:flush` delete them. `queue:clear --queue=podcasts` deletes every job
+on a queue. The programs behind them can be called too: `QueueRetry`,
+`QueueForget`, `QueueFlush`, `QueueClear`, `QueueSize` and `QueueRestart`.
+
+`QUEUE_CONNECTION` says where `Dispatch` sends a job: `database` (the default),
+`sync`, which runs it at once, as `DispatchSync` always does, or `null`, which
+drops it. A `sync` job that throws runs its `failed`, and `Dispatch` gives
+`RETURN-CODE` 1 with the message in `PJ-ERROR`, as Laravel rethrows it.
+
+The `jobs` and `failed_jobs` tables are indexed files, shared by the workers,
+web requests and commands. An indexed file isn't safe to change from two
+processes at once, so every read and change takes an exclusive `flock()` on
+`queue.lock`, next to the tables. Taking a job happens under it in one step, so
+two workers never take the same job. The kernel lets the lock go when a
+process ends, however it ends.
+
+Run workers under something that restarts them, as Laravel suggests
+Supervisor: systemd, or in Docker another container of the image with
+`--restart unless-stopped`, on the same storage.
+
+Tests run with `QUEUE_CONNECTION=sync`, as `phpunit.xml` sets it, and can fake
+the queue:
+
+```cobol
+    CALL "QueueFake"                                         *> Queue::fake()
+    ...                                                      *> the code under test
+    CALL "QueueAssertPushed" USING "ProcessPodcast"
+    CALL "QueueAssertPushedOn" USING "podcasts" "ProcessPodcast"
+    CALL "QueueAssertPushedWith" USING "ProcessPodcast" PODCAST-RECORD
+    CALL "QueueAssertPushedTimes" USING "ProcessPodcast" "1"
+    CALL "QueueAssertNotPushed" USING "AnotherJob"
+```
+
+`QueueAssertNothingPushed` checks that nothing was. A job's `handle` can run
+on its own, as with `withFakeQueueInteractions()`, and the test then checks
+how it ended:
+
+```cobol
+    CALL "RunJob" USING "ProcessPodcast" PODCAST-RECORD "1"   *> its first attempt
+    CALL "JobAssertReleased" USING "30"                       *> $job->assertReleased(delay: 30)
+```
+
+`JobAssertNotReleased`, `JobAssertFailed`, `JobAssertNotFailed` and
+`JobAssertThrew` check the rest. `QueueWork` runs the real worker inside the
+test, on the test database: `CALL "QueueWork" USING "--stop-when-empty"`.
+
 ## What was ported
 
 - **Routing**: `{id}` parameters, first match wins, 404, and 405 (with an
@@ -707,6 +834,15 @@ fake matches runs for real unless stray processes are prevented.
   Laravel's exception messages; `Process::fake` with command patterns and
   sequences, `preventStrayProcesses`, `assertRan`, `assertNotRan`,
   `assertRanTimes` and `assertNothingRan`.
+- **Queues**: the `database`, `sync` and `null` connections; `dispatch`,
+  `dispatchSync`, `onQueue`, `onConnection`, `delay`; `$tries`, `$backoff`,
+  `attempts()`, `release()`, `fail()` and `failed()`; `queue:work` with
+  `--queue`, `--once`, `--stop-when-empty`, `--sleep`, `--tries`, `--backoff`,
+  `--max-jobs`, `--max-time` and `--force`, `retry_after`, `queue:restart`;
+  `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush` and
+  `queue:clear`; Laravel's output and messages; `Queue::fake` with
+  `assertPushed`, `assertPushedOn`, `assertNotPushed` and
+  `assertNothingPushed`.
 - **HTTP client**: `Http::get`, `head`, `post`, `put`, `patch`, `delete` and
   `send`; `baseUrl`, `withHeaders`, `withToken`, `withBasicAuth`, `accept`,
   `acceptJson`, `withUserAgent`, `asJson`, `asForm`, `withBody`, `timeout`,
@@ -748,8 +884,9 @@ fake matches runs for real unless stray processes are prevented.
   Email is a unique alternate key of the indexed file, so the file itself refuses
   duplicates, on create and on update.
 - **Artisan**: `route:list`, `make:controller`, `make:model` (with
-  `--migration`), `make:migration`, `migrate`, `migrate:fresh`, `down`, `up`,
-  `serve`, `test`.
+  `--migration`), `make:migration`, `make:job`, `migrate`, `migrate:fresh`,
+  `queue:work`, `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`,
+  `queue:clear`, `queue:restart`, `down`, `up`, `serve`, `test`.
 - **Testing**: in-process `Get`/`PostForm` calls through the Kernel with a cookie
   jar, the CSRF token added to form posts automatically, `FollowRedirect`,
   `AssertRedirect`, `AssertSessionHasErrors`, `AssertSessionMissing`, header
@@ -764,12 +901,17 @@ fake matches runs for real unless stray processes are prevented.
   `HttpAssertNothingSent`, `ProcessAssertRan` (with `ProcessAssertRanWithEnv`,
   `ProcessAssertRanInPath` and `ProcessAssertRanWithInput`),
   `ProcessAssertNotRan`, `ProcessAssertRanTimes`, `ProcessAssertNothingRan`,
-  `AssertLogged`, `AssertNotLogged`, `AssertNothingLogged`, `Skip`, a separate
-  test database and session directory, and `RefreshDatabase`. Every test starts
-  with an empty rate limiter, the real clock, no HTTP or process fakes and an
-  empty log, as a fresh Laravel app would.
-  `sh tests/generators.sh` checks that generated models build and work, in a
-  scratch copy of the app, and `sh tests/docker.sh` checks the Docker image.
+  `QueueAssertPushed` (and `On`, `With`, `Times`), `QueueAssertNotPushed`,
+  `QueueAssertNothingPushed`, `RunJob` with `JobAssertReleased`,
+  `JobAssertNotReleased`, `JobAssertFailed`, `JobAssertNotFailed` and
+  `JobAssertThrew`, `QueueWork`, `AssertLogged`, `AssertNotLogged`,
+  `AssertNothingLogged`, `Skip`, a separate test database and session
+  directory, and `RefreshDatabase`. Every test starts with an empty rate
+  limiter, the real clock, no HTTP, process or queue fakes and an empty log,
+  as a fresh Laravel app would.
+  `sh tests/generators.sh` checks that generated models and jobs build and
+  work, in a scratch copy of the app, and that two workers sharing a queue run
+  each job exactly once; `sh tests/docker.sh` checks the Docker image.
 
 ## COBOL-specific safeguards
 
@@ -798,6 +940,8 @@ drops the rest. The framework guards against that wherever user input arrives:
 - A process argument, environment variable or input that doesn't fit is
   refused rather than cut, and so is one with a NUL byte, which would end it
   early.
+- A job whose data is over 512 bytes, or whose queue name is too long, is
+  refused at `Dispatch` rather than queued without its end.
 - `-debug` builds stop with an error on an out-of-range subscript instead of
   corrupting memory.
 
@@ -827,6 +971,14 @@ A process takes 32 arguments of up to 1 KB each, or a command line of up to
 64 KB of the output and of the error output, and `PROC-OUTPUT-CUT` and
 `PROC-ERROR-OUTPUT-CUT` say when there was more. Each process starts a shell,
 and perl when it has a timeout.
+
+A job's data is up to 512 bytes, its queue's name up to 32 characters, and its
+exception message is kept to 320. A worker runs one job at a time, in its own
+process, and a job has no timeout of its own: one that hangs holds its worker
+until the worker is stopped. A job that runs longer than `QUEUE_RETRY_AFTER`
+is taken by a second worker while the first still has it, so keep it well
+above the longest job, as in Laravel. Every reserve reads the jobs table from
+the start, so workers slow down when many thousands of jobs are waiting.
 
 Rate limits count the address the connection comes from (`REMOTE_ADDR`). Behind
 a reverse proxy, or anything else that forwards connections, every guest has the

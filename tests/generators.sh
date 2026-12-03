@@ -1,14 +1,15 @@
 #!/bin/sh
 # ===============================================================
-# tests/generators.sh: do make:model and make:migration generate
-# code that builds and works?
+# tests/generators.sh: do make:model, make:migration and make:job
+# generate code that builds and works?
 #
 #   sh tests/generators.sh
 #
 # Runs in a scratch copy of the app, so this checkout is not touched:
-# generates models and migrations, checks that bad names are refused,
-# adds a column, builds, migrates, and runs a feature test that
-# drives a generated model.
+# generates models, migrations and a job, checks that bad names are
+# refused, adds a column, builds, migrates, and runs a feature test
+# that drives a generated model. Then two workers share a queue of
+# the generated job, and each job must run exactly once.
 # ===============================================================
 set -eu
 
@@ -108,6 +109,24 @@ expect_error "refuses a table no model maps back to" "would be" \
     ./artisan make:migration create_data_table
 expect_error "refuses a bad table name" "is not a table name" \
     ./artisan make:migration create_Posts_table
+
+expect_ok "makes a job" ./artisan make:job ProcessPodcast
+expect_file "writes the job program" \
+    app/Jobs/ProcessPodcast.cbl "PROGRAM-ID. ProcessPodcast."
+expect_error "refuses a job that exists" "already exists" \
+    ./artisan make:job ProcessPodcast
+expect_error "refuses a job named like a framework program" \
+    "already the name" ./artisan make:job Dispatch
+expect_error "refuses a lowercase job name" "capital letter" \
+    ./artisan make:job podcast
+
+# Give the job some work: log what it got, and take 50ms over it
+awk '{ print }
+     /^01 JOB-DATA / { print "01 WS-NAP                       PIC 9(18) COMP-5 VALUE 50000000." }
+     /^HANDLE-JOB\./ { print "    CALL \"LogInfo\" USING JOB-DATA"
+                       print "    CALL \"CBL_GC_NANOSLEEP\" USING WS-NAP" }' \
+    app/Jobs/ProcessPodcast.cbl > ProcessPodcast.cbl.new
+mv ProcessPodcast.cbl.new app/Jobs/ProcessPodcast.cbl
 
 # Add a column the way you would: between the id and the timestamps
 awk '{ print } /^ *05 POST-ID / { print "    05 POST-TITLE                PIC X(120)." }' \
@@ -249,6 +268,79 @@ if out=$(./artisan test 2>&1) && printf '%s' "$out" | grep -q "PostModelTest"; t
     pass "the generated model passes its feature test"
 else
     fail "the generated model passes its feature test"; show "$out"
+fi
+
+# Two workers on one queue: a test dispatches 20 jobs onto the
+# testing database, then two workers run at once until it is empty
+cat > tests/Feature/PodcastQueueTest.cbl <<'EOF'
+*> Queues the generated job for the workers that run next
+IDENTIFICATION DIVISION.
+PROGRAM-ID. PodcastQueueTest.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "queue.cpy".
+01 WS-DATA                      PIC X(40).
+01 WS-NUMBER                    PIC Z9.
+01 WS-COUNT                     PIC 9(9).
+01 I                            PIC 9(4) COMP.
+PROCEDURE DIVISION.
+    SET ENVIRONMENT "QUEUE_CONNECTION" TO "database"
+    CALL "It" USING "queues 20 podcasts"
+    CALL "RefreshDatabase"
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > 20
+        MOVE I TO WS-NUMBER
+        MOVE SPACES TO WS-DATA
+        STRING "episode " FUNCTION TRIM(WS-NUMBER)
+            DELIMITED BY SIZE INTO WS-DATA
+        END-STRING
+        INITIALIZE PENDING-JOB
+        CALL "Dispatch" USING PENDING-JOB "ProcessPodcast" WS-DATA
+        IF RETURN-CODE NOT = 0
+            CALL "RecordFailure" USING PJ-ERROR
+        END-IF
+    END-PERFORM
+    CALL "QueueSize" USING "default" WS-COUNT
+    CALL "AssertEquals" USING "20" WS-COUNT
+    GOBACK.
+END PROGRAM PodcastQueueTest.
+EOF
+make >/dev/null 2>&1
+# Only this suite: the others would empty the jobs table
+printf 'PodcastQueueTest\n' > build/test-suites.txt
+if out=$(build/run-tests 2>&1); then
+    pass "a test dispatches 20 of the generated job"
+else
+    fail "a test dispatches 20 of the generated job"; show "$out"
+fi
+
+work() {
+    DB_PATH=storage/testing LOG_CHANNEL=single LOG_PATH=workers.log \
+        QUEUE_CONNECTION=database ./artisan queue:work --stop-when-empty
+}
+work > worker1.out 2>&1 & w1=$!
+work > worker2.out 2>&1 & w2=$!
+rc1=0; wait "$w1" || rc1=$?
+rc2=0; wait "$w2" || rc2=$?
+if [ "$rc1" -eq 0 ] && [ "$rc2" -eq 0 ] \
+    && ! grep -q ERROR worker1.out worker2.out; then
+    pass "two workers run side by side, without errors"
+else
+    fail "two workers run side by side, without errors"
+    show "$(cat worker1.out worker2.out)"
+fi
+ran=$(grep -c 'INFO: episode' workers.log || true)
+distinct=$(sed -n 's/.*INFO: //p' workers.log | sort -u | wc -l | tr -d ' ')
+if [ "$ran" -eq 20 ] && [ "$distinct" -eq 20 ]; then
+    pass "each of the 20 jobs ran exactly once"
+else
+    fail "each of the 20 jobs ran exactly once"
+    show "$ran ran, $distinct different: $(sed -n 's/.*INFO: //p' workers.log | sort | uniq -d | tr '\n' ' ')"
+fi
+if grep -q 'ProcessPodcast .* DONE' worker1.out \
+    && grep -q 'ProcessPodcast .* DONE' worker2.out; then
+    pass "both workers took jobs"
+else
+    fail "both workers took jobs"; show "$(cat worker1.out worker2.out)"
 fi
 
 # build/programs.txt must forget a program whose file is gone

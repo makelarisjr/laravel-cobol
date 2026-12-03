@@ -1,3 +1,6 @@
 # Models whose tables `./artisan migrate` creates, in order.
 User
 PersonalAccessToken
+# The queue's tables, jobs and failed_jobs (framework/QueueStore.cbl)
+QueueJob
+QueueFailedJob

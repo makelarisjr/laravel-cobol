@@ -42,6 +42,9 @@ PROCEDURE DIVISION.
     SET ENVIRONMENT "LOG_CHANNEL" TO "single"
     SET ENVIRONMENT "LOG_PATH" TO "storage/testing/laravel.log"
     SET ENVIRONMENT "LOG_LEVEL" TO "debug"
+    *> ...and jobs that run as they are dispatched (QUEUE_CONNECTION=
+    *> sync). A test of the worker sets it to database itself.
+    SET ENVIRONMENT "QUEUE_CONNECTION" TO "sync"
     MOVE 0 TO TS-PASSED TS-FAILED TS-SKIPPED TS-ASSERTIONS
     MOVE "N" TO TS-IN-TEST
     OPEN INPUT SUITES-FILE

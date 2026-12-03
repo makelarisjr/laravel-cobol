@@ -21,7 +21,7 @@ LDLIBS   ?= $(shell pkg-config --libs libsodium 2>/dev/null \
 
 FRAMEWORK := $(wildcard framework/*.cbl)
 APP       := $(wildcard app/Http/Controllers/*.cbl app/Http/Controllers/*/*.cbl \
-                       app/Http/Middleware/*.cbl app/Models/*.cbl)
+                       app/Http/Middleware/*.cbl app/Models/*.cbl app/Jobs/*.cbl)
 SUITES    := $(sort $(wildcard tests/Feature/*Test.cbl tests/Feature/*/*Test.cbl))
 # Programs only the tests use: models, jobs and the like that a suite
 # needs but the app does not have

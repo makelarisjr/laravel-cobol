@@ -7,11 +7,17 @@
 *>                                      migration)
 *>   ./artisan make:migration create_posts_table
 *>                                      generate a migration
+*>   ./artisan make:job Name            generate a queued job
 *>   ./artisan migrate                  create missing tables
 *>   ./artisan migrate:fresh            recreate every table, empty
 *>   ./artisan down | up                maintenance mode on / off
 *>   ./artisan serve [--port=8000]      start the development server
 *>   ./artisan test                     run the feature tests
+*>   ./artisan queue:work [--queue=...] run queued jobs (and
+*>   queue:failed, queue:retry, queue:forget, queue:flush,
+*>   queue:clear, queue:restart: framework/QueueWorker.cbl)
+*> Every command line is also read into a CONSOLE-INPUT
+*> (framework/Console.cbl), --option=value and all.
 *> ===============================================================
 IDENTIFICATION DIVISION.
 PROGRAM-ID. Artisan.
@@ -44,6 +50,8 @@ FD LIST-FILE.
 01 LIST-LINE                    PIC X(256).
 WORKING-STORAGE SECTION.
 COPY "routes.cpy".
+COPY "console.cpy".
+01 WS-RAW-ARG                   PIC X(1024).
 01 WS-FS                        PIC XX.
 01 WS-ARGC                      PIC 9(4).
 01 WS-COMMAND                   PIC X(64).
@@ -125,16 +133,21 @@ COPY "routes.cpy".
 01 WS-PTR                       PIC 9(4) COMP.
 PROCEDURE DIVISION.
     MOVE SPACES TO WS-COMMAND WS-ARG WS-ARG3
+    INITIALIZE CONSOLE-INPUT
     ACCEPT WS-ARGC FROM ARGUMENT-NUMBER
-    IF WS-ARGC >= 1
-        ACCEPT WS-COMMAND FROM ARGUMENT-VALUE
-    END-IF
-    IF WS-ARGC >= 2
-        ACCEPT WS-ARG FROM ARGUMENT-VALUE
-    END-IF
-    IF WS-ARGC >= 3
-        ACCEPT WS-ARG3 FROM ARGUMENT-VALUE
-    END-IF
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > WS-ARGC
+        MOVE SPACES TO WS-RAW-ARG
+        ACCEPT WS-RAW-ARG FROM ARGUMENT-VALUE
+        EVALUATE I
+            WHEN 1
+                MOVE WS-RAW-ARG TO WS-COMMAND
+            WHEN 2
+                MOVE WS-RAW-ARG TO WS-ARG
+            WHEN 3
+                MOVE WS-RAW-ARG TO WS-ARG3
+        END-EVALUATE
+        CALL "ConsoleParse" USING CONSOLE-INPUT WS-RAW-ARG
+    END-PERFORM
     MOVE 0 TO WS-EXIT-CODE
     EVALUATE WS-COMMAND
         WHEN SPACES
@@ -148,6 +161,19 @@ PROCEDURE DIVISION.
             PERFORM MAKE-MODEL
         WHEN "make:migration"
             PERFORM MAKE-MIGRATION
+        WHEN "make:job"
+            PERFORM MAKE-JOB
+        WHEN "queue:work"
+            CALL "QueueWorker" USING CONSOLE-INPUT
+            MOVE RETURN-CODE TO WS-EXIT-CODE
+        WHEN "queue:failed"
+        WHEN "queue:retry"
+        WHEN "queue:forget"
+        WHEN "queue:flush"
+        WHEN "queue:clear"
+        WHEN "queue:restart"
+            CALL "QueueCommand" USING CONSOLE-INPUT
+            MOVE RETURN-CODE TO WS-EXIT-CODE
         WHEN "migrate"
             DISPLAY " "
             DISPLAY "   INFO  Running migrations."
@@ -211,11 +237,20 @@ SHOW-HELP.
     DISPLAY "    up                Bring the application out of maintenance mode"
     DISPLAY "   make"
     DISPLAY "    make:controller   Create a new controller program"
+    DISPLAY "    make:job          Create a new job program"
     DISPLAY "    make:migration    Create a new migration: create_<table>_table"
     DISPLAY "    make:model        Create a new model; --migration (-m) adds its migration"
     DISPLAY "   migrate"
     DISPLAY "    migrate           Create the tables that do not exist yet"
     DISPLAY "    migrate:fresh     Drop all tables and create them again"
+    DISPLAY "   queue"
+    DISPLAY "    queue:clear       Delete all of the jobs from the specified queue"
+    DISPLAY "    queue:failed      List all of the failed queue jobs"
+    DISPLAY "    queue:flush       Flush all of the failed queue jobs"
+    DISPLAY "    queue:forget      Delete a failed queue job"
+    DISPLAY "    queue:restart     Restart queue worker daemons after their current job"
+    DISPLAY "    queue:retry       Retry a failed queue job"
+    DISPLAY "    queue:work        Start processing jobs on the queue as a daemon"
     DISPLAY "   route"
     DISPLAY "    route:list        List all registered routes (-v: with middleware)"
     DISPLAY " ".
@@ -573,10 +608,52 @@ CHECK-TABLE-NAME.
     END-IF.
 
 *> ---------------------------------------------------------------
+*> make:job Name
+*> ---------------------------------------------------------------
+MAKE-JOB.
+    MOVE FUNCTION TRIM(WS-ARG) TO WS-CLASS
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-CLASS TRAILING)) TO WS-CLASS-LEN
+    DISPLAY " "
+    IF WS-CLASS-LEN = 0
+        PERFORM MISSING-NAME
+        EXIT PARAGRAPH
+    END-IF
+    MOVE "job" TO WS-KIND
+    PERFORM CHECK-CLASS-NAME
+    IF WS-OK = "N"
+        EXIT PARAGRAPH
+    END-IF
+    MOVE SPACES TO WS-TARGET-PATH
+    STRING "app/Jobs/" WS-CLASS(1:WS-CLASS-LEN) ".cbl"
+        DELIMITED BY SIZE INTO WS-TARGET-PATH
+    END-STRING
+    CALL "CBL_CHECK_FILE_EXIST" USING WS-TARGET-PATH WS-FILE-INFO
+    IF RETURN-CODE = 0
+        DISPLAY "   ERROR  Job [" FUNCTION TRIM(WS-TARGET-PATH)
+                "] already exists."
+        DISPLAY " "
+        MOVE 1 TO WS-EXIT-CODE
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM CHECK-PROGRAM-FREE
+    IF WS-OK = "N"
+        EXIT PARAGRAPH
+    END-IF
+    CALL "CBL_CREATE_DIR" USING "app/Jobs"
+    MOVE "stubs/job.stub" TO WS-STUB-PATH
+    PERFORM RENDER-STUB
+    IF WS-OK = "N"
+        EXIT PARAGRAPH
+    END-IF
+    DISPLAY "   INFO  Job [" FUNCTION TRIM(WS-TARGET-PATH)
+            "] created successfully."
+    DISPLAY " ".
+
+*> ---------------------------------------------------------------
 *> Names
 *> ---------------------------------------------------------------
 CHECK-CLASS-NAME.
-    *> A controller or model is a COBOL program, so its name must be
+    *> A controller, model or job is a COBOL program, so its name must be
     *> a valid PROGRAM-ID: letters and digits, at most 31 characters
     MOVE "Y" TO WS-OK
     IF WS-CLASS-LEN > 31

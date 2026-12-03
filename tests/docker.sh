@@ -229,6 +229,21 @@ docker exec "$NAME" ./artisan up >/dev/null 2>&1
 fetch /
 expect "artisan up brings it back" 200
 
+# A queue worker, run the way the README says: the image's entrypoint
+# migrates, then runs the command it is given
+if out=$(docker run --rm "$IMAGE" ./artisan queue:work --stop-when-empty 2>&1) \
+        && printf '%s' "$out" | grep -q 'Processing jobs from the \[default\] queue.'; then
+    pass "docker run ... ./artisan queue:work starts a worker"
+else
+    fail "docker run ... ./artisan queue:work starts a worker"; show "$out"
+fi
+if out=$(docker exec "$NAME" ./artisan queue:failed 2>&1) \
+        && printf '%s' "$out" | grep -q 'No failed jobs found.'; then
+    pass "the queue's tables were migrated (queue:failed)"
+else
+    fail "the queue's tables were migrated (queue:failed)"; show "$out"
+fi
+
 docker restart "$NAME" >/dev/null
 wait_until_up || abort "the container comes back after a restart"
 fetch /users

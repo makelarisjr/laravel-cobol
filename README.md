@@ -18,7 +18,7 @@ cp .env.example .env              # optional: every setting has a default
 make                              # builds public/index.cgi, ./artisan, build/run-tests
 ./artisan migrate                 # creates the tables in storage/database
 ./artisan serve                   # http://127.0.0.1:8000 (needs python3); register at /register
-./artisan test                    # 254 feature tests
+./artisan test                    # 256 feature tests
 sh tests/http.sh                  # 11 more, over real HTTP (needs curl and python3)
 ```
 
@@ -762,6 +762,10 @@ and `queue:flush` delete them. `queue:clear --queue=podcasts` deletes every job
 on a queue. The programs behind them can be called too: `QueueRetry`,
 `QueueForget`, `QueueFlush`, `QueueClear`, `QueueSize` and `QueueRestart`.
 
+A job can dispatch jobs of its own, as Laravel's often do: on a worker they
+are queued like any other, and on `sync` they run there and then, before the
+`Dispatch` that sent them returns.
+
 `QUEUE_CONNECTION` says where `Dispatch` sends a job: `database` (the default),
 `sync`, which runs it at once, as `DispatchSync` always does, or `null`, which
 drops it. A `sync` job that throws runs its `failed`, and `Dispatch` gives
@@ -1067,6 +1071,10 @@ until the worker is stopped. A job that runs longer than `QUEUE_RETRY_AFTER`
 is taken by a second worker while the first still has it, so keep it well
 above the longest job, as in Laravel. Every reserve reads the jobs table from
 the start, so workers slow down when many thousands of jobs are waiting.
+`Dispatch` calls a job's program for its properties, and `sync` runs it, so a
+job that dispatches its own kind, or on `sync` sets off a chain that comes
+back to it, has to be `PROGRAM-ID. ProcessPodcast IS RECURSIVE.` with what it
+works on in `LOCAL-STORAGE`, as a COBOL program called while it runs must be.
 
 The scheduler knows the frequencies above, in UTC: no cron expressions,
 `timezone()`, `between()` or `when()`. Nothing stops a task from overlapping

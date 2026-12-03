@@ -132,9 +132,13 @@ END PROGRAM JobOnConnection.
 
 
 IDENTIFICATION DIVISION.
-PROGRAM-ID. JobCall.
+PROGRAM-ID. JobCall IS RECURSIVE.
+*> RECURSIVE, as are JobCheck, Dispatch and DispatchSync, and with
+*> LOCAL-STORAGE: a job may dispatch a job, so these are called
+*> again while they run (the worker's JobCall is running the job;
+*> on sync, so are Dispatch and DispatchSync)
 DATA DIVISION.
-WORKING-STORAGE SECTION.
+LOCAL-STORAGE SECTION.
 01 WS-PROGRAM                   PIC X(31).
 LINKAGE SECTION.
 COPY "jobcontext.cpy".
@@ -164,9 +168,9 @@ END PROGRAM JobCall.
 
 
 IDENTIFICATION DIVISION.
-PROGRAM-ID. JobCheck.
+PROGRAM-ID. JobCheck IS RECURSIVE.
 DATA DIVISION.
-WORKING-STORAGE SECTION.
+LOCAL-STORAGE SECTION.
 01 WS-LEN                       PIC 9(8) COMP.
 LINKAGE SECTION.
 COPY "queue.cpy".
@@ -219,11 +223,12 @@ END PROGRAM JobCheck.
 
 
 IDENTIFICATION DIVISION.
-PROGRAM-ID. Dispatch.
+PROGRAM-ID. Dispatch IS RECURSIVE.
 DATA DIVISION.
 WORKING-STORAGE SECTION.
-COPY "jobcontext.cpy".
 COPY "queuefake.cpy".
+LOCAL-STORAGE SECTION.
+COPY "jobcontext.cpy".
 COPY "queue_job.cpy".
 COPY "model.cpy".
 01 WS-CONNECTION                PIC X(16).
@@ -302,9 +307,9 @@ END PROGRAM Dispatch.
 
 
 IDENTIFICATION DIVISION.
-PROGRAM-ID. DispatchSync.
+PROGRAM-ID. DispatchSync IS RECURSIVE.
 DATA DIVISION.
-WORKING-STORAGE SECTION.
+LOCAL-STORAGE SECTION.
 COPY "jobcontext.cpy".
 01 WS-EXCEPTION                 PIC X(320).
 LINKAGE SECTION.

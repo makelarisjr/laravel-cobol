@@ -56,6 +56,21 @@ PROCEDURE DIVISION.
     CALL "QueueSize" USING " " WS-COUNT
     CALL "AssertEquals" USING "0" WS-COUNT
 
+    CALL "It" USING "runs a job that dispatches another, and then that one"
+    CALL "RefreshDatabase"
+    INITIALIZE PENDING-JOB
+    CALL "Dispatch" USING PENDING-JOB "TestDispatchingJob" "order 5"
+    CALL "QueueWork" USING "--once"
+    CALL "AssertLogged" USING "info"
+        "TestDispatchingJob handled [order 5], attempt 1, on default"
+    CALL "QueueSize" USING "default" WS-COUNT
+    CALL "AssertEquals" USING "1" WS-COUNT
+    CALL "QueueWork" USING "--stop-when-empty"
+    CALL "AssertLogged" USING "info"
+        "TestRecordingJob handled [from order 5], attempt 1, on default"
+    CALL "QueueSize" USING " " WS-COUNT
+    CALL "AssertEquals" USING "0" WS-COUNT
+
     CALL "It" USING "takes jobs from the queues in the order --queue names them"
     CALL "RefreshDatabase"
     INITIALIZE PENDING-JOB
@@ -434,6 +449,19 @@ PROCEDURE DIVISION.
     CALL "QueueSize" USING " " WS-COUNT
     CALL "AssertEquals" USING "0" WS-COUNT
 
+    CALL "It" USING "runs a sync job's own dispatches as they happen, leaving it as it was"
+    CALL "RefreshDatabase"
+    INITIALIZE PENDING-JOB
+    CALL "Dispatch" USING PENDING-JOB "TestDispatchingJob" "order 6"
+    MOVE RETURN-CODE TO WS-CODE
+    CALL "AssertEquals" USING "0" WS-CODE
+    CALL "AssertLogged" USING "info"
+        "TestRecordingJob handled [from order 6], attempt 1, on default"
+    CALL "AssertLogged" USING "info"
+        "TestDispatchingJob handled [order 6], attempt 1, on default"
+    CALL "QueueSize" USING " " WS-COUNT
+    CALL "AssertEquals" USING "0" WS-COUNT
+
     CALL "It" USING "runs failed() and gives RETURN-CODE 1 when a sync job throws"
     INITIALIZE PENDING-JOB
     CALL "Dispatch" USING PENDING-JOB "TestThrowingJob" " "
@@ -514,6 +542,12 @@ PROCEDURE DIVISION.
     CALL "AssertNotLogged" USING "warning" "TestFailingJob failed"
     CALL "RunJob" USING "TestThrowingJob" " " " "
     CALL "JobAssertThrew" USING "Something broke."
+    CALL "QueueFake"
+    CALL "RunJob" USING "TestDispatchingJob" "order 7" " "
+    CALL "JobAssertNotFailed"
+    CALL "QueueAssertPushedWith" USING "TestRecordingJob" "from order 7"
+    CALL "AssertLogged" USING "info" "TestDispatchingJob handled [order 7]"
+    CALL "QueueFakeReset"
     CALL "RunJob" USING "TestFlakyJob" "1" "2"
     CALL "JobAssertNotFailed"
     CALL "JobAssertNotReleased"

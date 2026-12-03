@@ -4,6 +4,8 @@
 *>   CALL "Clock" USING "now" WS-SECONDS      now()->timestamp
 *>   CALL "Clock" USING "freeze" WS-SECONDS   $this->freezeTime()
 *>   CALL "Clock" USING "travel" WS-SECONDS   $this->travel(n)->seconds()
+*>   CALL "Clock" USING "at" WS-SECONDS       $this->travelTo($moment): the
+*>                    clock stops at that timestamp
 *>   CALL "Clock" USING "back" WS-SECONDS     $this->travelBack()
 *>   CALL "DateTimeString" USING WS-SECONDS WS-TEXT
 *>                    Carbon::createFromTimestamp($s)->toDateTimeString():
@@ -47,6 +49,9 @@ PROCEDURE DIVISION USING L-OP L-SECONDS.
             ELSE
                 ADD L-SECONDS TO WS-OFFSET
             END-IF
+        WHEN "at"
+            MOVE L-SECONDS TO WS-FROZEN-AT
+            MOVE "Y" TO WS-FROZEN
         WHEN "back"
             MOVE "N" TO WS-FROZEN
             MOVE 0 TO WS-OFFSET WS-FROZEN-AT

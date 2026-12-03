@@ -1,0 +1,27 @@
+# routes/console.txt: the COBOL routes/console.php
+#
+# The app's own artisan commands, and the tasks the scheduler runs
+# (framework/Schedule.cbl).
+#
+#   command   NAME       PROGRAM          DESCRIPTION
+#
+# Artisan::command('inspire', ...)->purpose('Display an inspiring quote'):
+# ./artisan inspire calls InspireCommand with the command line
+# (CONSOLE-INPUT), and its RETURN-CODE is the exit code.
+# ./artisan make:command adds a command here.
+command   inspire        InspireCommand   Display an inspiring quote
+
+#   schedule  FREQUENCY  job      PROGRAM
+#   schedule  FREQUENCY  command  COMMAND LINE
+#
+# Schedule::job(new PruneStaleUploads)->hourly() dispatches the job
+# when it is due, for a queue worker; Schedule::command('inspire')
+# ->daily() runs ./artisan inspire. The frequencies: everyMinute,
+# everyTwoMinutes, everyFiveMinutes, everyTenMinutes,
+# everyFifteenMinutes, everyThirtyMinutes, hourly, daily, weekly.
+# Run the scheduler from cron, every minute:
+#   * * * * * cd /path/to/app && ./artisan schedule:run >> /dev/null 2>&1
+# or keep ./artisan schedule:work running.
+#
+# schedule  hourly       job      PruneStaleUploads
+# schedule  daily        command  inspire

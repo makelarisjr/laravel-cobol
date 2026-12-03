@@ -3,8 +3,8 @@
 *>   It               start a test:  it('does something'). Like a
 *>                    fresh Laravel app per test, it empties the
 *>                    rate limiter, puts the clock back, forgets
-*>                    any Http, Process and Queue fakes and empties
-*>                    the log.
+*>                    any Http, Process and Queue fakes, empties
+*>                    the log and reads routes/console.txt again.
 *>   Skip             ->skip('reason'): the test can't run here
 *>   Get, PostForm    send a request through the Kernel, in-process,
 *>                    with the session cookie, like a browser. PostForm
@@ -54,6 +54,8 @@
 *>   RefreshDatabase  empty every table
 *>   FreezeTime       $this->freezeTime()
 *>   Travel           $this->travel(61)->seconds()
+*>   TravelTo         $this->travelTo('2026-12-06 00:00:00'): the
+*>                    clock stops at that moment (UTC)
 *>   TravelBack       $this->travelBack()
 *>   HttpAssertSent   Http::assertSent(): a request with this method
 *>                    and URL (* is a wildcard) was sent. Then:
@@ -82,6 +84,12 @@
 *>     JobAssertThrew       it threw (JobThrow) this message
 *>   QueueWork        $this->artisan('queue:work --stop-when-empty'),
 *>                    quietly, in this process
+*>   RunArtisan       $this->artisan('report:send --dry-run'): an app
+*>                    command from routes/console.txt, or
+*>                    schedule:run (quietly), in this process. Then:
+*>     AssertExitCode   ->assertExitCode(0)
+*>   UseConsoleRoutes read this file instead of routes/console.txt,
+*>                    until the next test
 *>   AssertLogged     Log::spy() ... shouldHaveReceived('error'): an
 *>                    entry of this level contains the text
 *>   AssertNotLogged  ...or none does
@@ -108,6 +116,8 @@ PROCEDURE DIVISION USING L-DESCRIPTION.
     CALL "ProcessFakeReset"
     CALL "QueueFakeReset"
     CALL "LogFlush"
+    CALL "UseConsoleRoutes" USING " "
+    MOVE 0 TO TS-EXIT-CODE
     MOVE SPACES TO TS-IP TS-AUTHORIZATION TS-ACCEPT TS-CONTENT-TYPE
                    TS-REQUESTED-WITH
     MOVE "Y" TO TS-IN-TEST
@@ -841,6 +851,30 @@ PROCEDURE DIVISION USING L-SECONDS.
     CALL "Clock" USING "travel" WS-SECONDS
     GOBACK.
 END PROGRAM Travel.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. TravelTo.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-SECONDS                   PIC 9(12).
+01 WS-DATE                      PIC 9(8).
+LINKAGE SECTION.
+01 L-MOMENT                     PIC X(19).
+PROCEDURE DIVISION USING L-MOMENT.
+    *> CALL "TravelTo" USING "2026-12-06 00:00:00": "Y-m-d H:i:s", UTC
+    COMPUTE WS-DATE = FUNCTION NUMVAL(L-MOMENT(1:4)) * 10000
+                    + FUNCTION NUMVAL(L-MOMENT(6:2)) * 100
+                    + FUNCTION NUMVAL(L-MOMENT(9:2))
+    COMPUTE WS-SECONDS =
+        (FUNCTION INTEGER-OF-DATE(WS-DATE)
+         - FUNCTION INTEGER-OF-DATE(19700101)) * 86400
+        + FUNCTION NUMVAL(L-MOMENT(12:2)) * 3600
+        + FUNCTION NUMVAL(L-MOMENT(15:2)) * 60
+        + FUNCTION NUMVAL(L-MOMENT(18:2))
+    CALL "Clock" USING "at" WS-SECONDS
+    GOBACK.
+END PROGRAM TravelTo.
 
 
 IDENTIFICATION DIVISION.
@@ -2380,3 +2414,98 @@ PROCEDURE DIVISION USING L-OPTIONS.
     CALL "QueueWorker" USING CONSOLE-INPUT
     GOBACK.
 END PROGRAM QueueWork.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. UseConsoleRoutes.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-KIND                      PIC X(16).
+01 WS-FIRST                     PIC X(64).
+01 WS-SECOND                    PIC X(64).
+01 WS-PATH                      PIC X(256).
+LINKAGE SECTION.
+01 L-PATH                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-PATH.
+    *> CALL "UseConsoleRoutes" USING "tests/Fixtures/console.txt";
+    *> " " goes back to routes/console.txt
+    MOVE L-PATH TO WS-PATH
+    CALL "ConsoleRoutes" USING "use" WS-KIND WS-FIRST WS-SECOND WS-PATH
+    GOBACK.
+END PROGRAM UseConsoleRoutes.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. RunArtisan.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "console.cpy".
+01 WS-LINE                      PIC X(512).
+01 WS-FOUND                     PIC X.
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+01 L-LINE                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-LINE.
+    *> $this->artisan('report:send --dry-run'): the command runs in
+    *> this process, and AssertExitCode checks how it ended. A
+    *> command that is not defined fails the test, as Laravel's
+    *> CommandNotFoundException does.
+    INITIALIZE CONSOLE-INPUT
+    MOVE L-LINE TO WS-LINE
+    CALL "ConsoleParseLine" USING CONSOLE-INPUT WS-LINE
+    IF CI-COMMAND = "schedule:run"
+        CALL "ScheduleRun" USING "Y"
+        MOVE RETURN-CODE TO TS-EXIT-CODE
+        GOBACK
+    END-IF
+    CALL "ConsoleCommandCall" USING CONSOLE-INPUT WS-FOUND
+    MOVE RETURN-CODE TO TS-EXIT-CODE
+    MOVE SPACES TO WS-MESSAGE
+    EVALUATE WS-FOUND
+        WHEN "N"
+            STRING 'Command "' FUNCTION TRIM(CI-COMMAND)
+                   '" is not defined.'
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        WHEN "X"
+            STRING 'The program of command "' FUNCTION TRIM(CI-COMMAND)
+                   '" was not found. Run make if it is new.'
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+    END-EVALUATE
+    IF WS-MESSAGE NOT = SPACES
+        ADD 1 TO TS-ASSERTIONS
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM RunArtisan.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertExitCode.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-EXPECTED                  PIC S9(9).
+01 WS-EXPECTED-EDIT             PIC -(9)9.
+01 WS-ACTUAL-EDIT               PIC -(9)9.
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+01 L-EXPECTED                   PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-EXPECTED.
+    *> ->assertExitCode(0), after RunArtisan
+    ADD 1 TO TS-ASSERTIONS
+    COMPUTE WS-EXPECTED = FUNCTION NUMVAL(L-EXPECTED)
+    IF TS-EXIT-CODE NOT = WS-EXPECTED
+        MOVE WS-EXPECTED TO WS-EXPECTED-EDIT
+        MOVE TS-EXIT-CODE TO WS-ACTUAL-EDIT
+        MOVE SPACES TO WS-MESSAGE
+        STRING "Expected status code " FUNCTION TRIM(WS-EXPECTED-EDIT)
+               " but received " FUNCTION TRIM(WS-ACTUAL-EDIT) "."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM AssertExitCode.

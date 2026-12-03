@@ -1,0 +1,11 @@
+# What tests/Feature/ScheduleTest.cbl schedules and runs
+command   greet          TestGreetCommand     Greet someone
+command   test:fail      TestFailingCommand   Fail with exit code 3
+command   test:missing   TestMissingCommand   A program that was never built
+
+schedule  everyMinute          job      TestRecordingJob
+schedule  everyFiveMinutes     job      TestFlakyJob
+schedule  hourly               job      TestThrowingJob
+schedule  daily                job      TestReleasingJob
+schedule  weekly               job      TestFailingJob
+schedule  everyTenMinutes      command  greet Ada --yell

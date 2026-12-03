@@ -244,6 +244,20 @@ else
     fail "the queue's tables were migrated (queue:failed)"; show "$out"
 fi
 
+# The scheduler and the app's commands, from routes/console.txt
+if out=$(docker exec "$NAME" ./artisan schedule:run 2>&1) \
+        && printf '%s' "$out" | grep -q 'No scheduled commands are ready to run.'; then
+    pass "./artisan schedule:run reads routes/console.txt"
+else
+    fail "./artisan schedule:run reads routes/console.txt"; show "$out"
+fi
+if out=$(docker exec "$NAME" ./artisan inspire 2>&1) \
+        && printf '%s' "$out" | grep -q '^  — '; then
+    pass "./artisan inspire runs an app command"
+else
+    fail "./artisan inspire runs an app command"; show "$out"
+fi
+
 docker restart "$NAME" >/dev/null
 wait_until_up || abort "the container comes back after a restart"
 fetch /users

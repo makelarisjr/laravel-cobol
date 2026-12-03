@@ -8,6 +8,8 @@
 *>   ./artisan make:migration create_posts_table
 *>                                      generate a migration
 *>   ./artisan make:job Name            generate a queued job
+*>   ./artisan make:command Name [--command=app:name]
+*>                                      generate an artisan command
 *>   ./artisan migrate                  create missing tables
 *>   ./artisan migrate:fresh            recreate every table, empty
 *>   ./artisan down | up                maintenance mode on / off
@@ -16,6 +18,13 @@
 *>   ./artisan queue:work [--queue=...] run queued jobs (and
 *>   queue:failed, queue:retry, queue:forget, queue:flush,
 *>   queue:clear, queue:restart: framework/QueueWorker.cbl)
+*>   ./artisan schedule:run             run the tasks that are due
+*>                                      (from cron, every minute)
+*>   ./artisan schedule:work            ...every minute, until stopped
+*>   ./artisan schedule:list            list the scheduled tasks
+*>   ./artisan inspire                  and the app's own commands:
+*>                                      routes/console.txt
+*>                                      (framework/Schedule.cbl)
 *> Every command line is also read into a CONSOLE-INPUT
 *> (framework/Console.cbl), --option=value and all.
 *> ===============================================================
@@ -131,6 +140,15 @@ COPY "console.cpy".
 01 WS-COUNT-EDIT                PIC Z(3)9.
 01 WS-MIDDLEWARE                PIC X(64).
 01 WS-PTR                       PIC 9(4) COMP.
+*> make:command: the command's name, as in --command=mail:send
+01 WS-SIGNATURE                 PIC X(80).
+01 WS-SIGNATURE-LEN             PIC 9(4) COMP VALUE 0.
+01 WS-QUIET                     PIC X.
+01 WS-OPTION-VALUE              PIC X(256).
+01 WS-CMD-KIND                  PIC X(16).
+01 WS-CMD-NAME                  PIC X(64).
+01 WS-CMD-PROGRAM               PIC X(64).
+01 WS-CMD-REST                  PIC X(256).
 PROCEDURE DIVISION.
     MOVE SPACES TO WS-COMMAND WS-ARG WS-ARG3
     INITIALIZE CONSOLE-INPUT
@@ -163,6 +181,17 @@ PROCEDURE DIVISION.
             PERFORM MAKE-MIGRATION
         WHEN "make:job"
             PERFORM MAKE-JOB
+        WHEN "make:command"
+            PERFORM MAKE-COMMAND
+        WHEN "schedule:run"
+            PERFORM TAKE-QUIET
+            CALL "ScheduleRun" USING WS-QUIET
+            MOVE RETURN-CODE TO WS-EXIT-CODE
+        WHEN "schedule:work"
+            PERFORM TAKE-QUIET
+            CALL "ScheduleWork" USING WS-QUIET
+        WHEN "schedule:list"
+            CALL "ScheduleList"
         WHEN "queue:work"
             CALL "QueueWorker" USING CONSOLE-INPUT
             MOVE RETURN-CODE TO WS-EXIT-CODE
@@ -214,11 +243,24 @@ PROCEDURE DIVISION.
                 MOVE 1 TO WS-EXIT-CODE
             END-IF
         WHEN OTHER
-            DISPLAY " "
-            DISPLAY "   ERROR  Command """ FUNCTION TRIM(WS-COMMAND)
-                    """ is not defined."
-            DISPLAY " "
-            MOVE 1 TO WS-EXIT-CODE
+            *> The app's own commands, in routes/console.txt
+            CALL "ConsoleCommandCall" USING CONSOLE-INPUT WS-FOUND
+            MOVE RETURN-CODE TO WS-EXIT-CODE
+            EVALUATE WS-FOUND
+                WHEN "N"
+                    DISPLAY " "
+                    DISPLAY "   ERROR  Command """ FUNCTION TRIM(WS-COMMAND)
+                            """ is not defined."
+                    DISPLAY " "
+                    MOVE 1 TO WS-EXIT-CODE
+                WHEN "X"
+                    DISPLAY " "
+                    DISPLAY "   ERROR  The program of command """
+                            FUNCTION TRIM(WS-COMMAND)
+                            """ was not found. Run make if it is new."
+                    DISPLAY " "
+                    MOVE 1 TO WS-EXIT-CODE
+            END-EVALUATE
     END-EVALUATE
     MOVE WS-EXIT-CODE TO RETURN-CODE
     STOP RUN.
@@ -235,7 +277,9 @@ SHOW-HELP.
     DISPLAY "    serve             Serve the application on a development server"
     DISPLAY "    test              Run the feature tests"
     DISPLAY "    up                Bring the application out of maintenance mode"
+    CALL "ConsoleCommandList" USING "top"
     DISPLAY "   make"
+    DISPLAY "    make:command      Create a new artisan command"
     DISPLAY "    make:controller   Create a new controller program"
     DISPLAY "    make:job          Create a new job program"
     DISPLAY "    make:migration    Create a new migration: create_<table>_table"
@@ -253,7 +297,19 @@ SHOW-HELP.
     DISPLAY "    queue:work        Start processing jobs on the queue as a daemon"
     DISPLAY "   route"
     DISPLAY "    route:list        List all registered routes (-v: with middleware)"
+    DISPLAY "   schedule"
+    DISPLAY "    schedule:list     List all scheduled tasks"
+    DISPLAY "    schedule:run      Run the scheduled commands"
+    DISPLAY "    schedule:work     Start the schedule worker"
+    CALL "ConsoleCommandList" USING "grouped"
     DISPLAY " ".
+
+TAKE-QUIET.
+    MOVE "N" TO WS-QUIET
+    CALL "ConsoleOption" USING CONSOLE-INPUT "quiet" WS-OPTION-VALUE
+    IF RETURN-CODE = 0
+        MOVE "Y" TO WS-QUIET
+    END-IF.
 
 SHOW-ROUTE-MIDDLEWARE.
     *> As Laravel's route:list -v: the group (web or api), then the
@@ -650,11 +706,180 @@ MAKE-JOB.
     DISPLAY " ".
 
 *> ---------------------------------------------------------------
+*> make:command Name [--command=app:name]
+*> ---------------------------------------------------------------
+MAKE-COMMAND.
+    *> The name is the first argument, wherever --command is
+    MOVE SPACES TO WS-CLASS
+    MOVE 0 TO WS-CLASS-LEN
+    IF CI-ARGUMENT-COUNT > 0
+        MOVE FUNCTION TRIM(CI-ARGUMENT(1)) TO WS-CLASS
+        MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-CLASS TRAILING)) TO WS-CLASS-LEN
+    END-IF
+    DISPLAY " "
+    IF WS-CLASS-LEN = 0
+        PERFORM MISSING-NAME
+        EXIT PARAGRAPH
+    END-IF
+    *> Only --command: anything else is a mistake
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > CI-OPTION-COUNT
+        IF CI-OPTION-NAME(I) NOT = "command"
+            MOVE SPACES TO WS-BAD-ARG
+            STRING "--" FUNCTION TRIM(CI-OPTION-NAME(I))
+                DELIMITED BY SIZE INTO WS-BAD-ARG
+            END-STRING
+            PERFORM BAD-ARGUMENT
+            EXIT PARAGRAPH
+        END-IF
+    END-PERFORM
+    IF CI-ARGUMENT-COUNT > 1
+        MOVE CI-ARGUMENT(2) TO WS-BAD-ARG
+        PERFORM BAD-ARGUMENT
+        EXIT PARAGRAPH
+    END-IF
+    MOVE "command" TO WS-KIND
+    PERFORM CHECK-CLASS-NAME
+    IF WS-OK = "N"
+        EXIT PARAGRAPH
+    END-IF
+    *> Its name: --command, or app:send-emails for SendEmails, as
+    *> Laravel's stub names one
+    PERFORM DERIVE-FROM-CLASS
+    MOVE SPACES TO WS-SIGNATURE
+    CALL "ConsoleOption" USING CONSOLE-INPUT "command" WS-OPTION-VALUE
+    IF RETURN-CODE = 0
+        MOVE WS-OPTION-VALUE TO WS-SIGNATURE
+    ELSE
+        STRING "app:" WS-SNAKE(1:WS-SNAKE-LEN)
+            DELIMITED BY SIZE INTO WS-SIGNATURE
+        END-STRING
+        INSPECT WS-SIGNATURE REPLACING ALL "_" BY "-"
+    END-IF
+    PERFORM CHECK-COMMAND-NAME
+    IF WS-OK = "N"
+        EXIT PARAGRAPH
+    END-IF
+    MOVE SPACES TO WS-TARGET-PATH
+    STRING "app/Console/Commands/" WS-CLASS(1:WS-CLASS-LEN) ".cbl"
+        DELIMITED BY SIZE INTO WS-TARGET-PATH
+    END-STRING
+    CALL "CBL_CHECK_FILE_EXIST" USING WS-TARGET-PATH WS-FILE-INFO
+    IF RETURN-CODE = 0
+        DISPLAY "   ERROR  Console command [" FUNCTION TRIM(WS-TARGET-PATH)
+                "] already exists."
+        DISPLAY " "
+        MOVE 1 TO WS-EXIT-CODE
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM CHECK-PROGRAM-FREE
+    IF WS-OK = "N"
+        EXIT PARAGRAPH
+    END-IF
+    CALL "CBL_CREATE_DIR" USING "app/Console"
+    CALL "CBL_CREATE_DIR" USING "app/Console/Commands"
+    MOVE "stubs/command.stub" TO WS-STUB-PATH
+    PERFORM RENDER-STUB
+    IF WS-OK = "N"
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM REGISTER-COMMAND
+    IF WS-OK = "N"
+        EXIT PARAGRAPH
+    END-IF
+    DISPLAY "   INFO  Console command [" FUNCTION TRIM(WS-TARGET-PATH)
+            "] created successfully."
+    DISPLAY " "
+    DISPLAY "         Run it, after make: ./artisan "
+            WS-SIGNATURE(1:WS-SIGNATURE-LEN)
+    DISPLAY " ".
+
+CHECK-COMMAND-NAME.
+    *> Lowercase letters, digits, "-" and ":", and not a command that
+    *> is already there
+    MOVE "Y" TO WS-OK
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-SIGNATURE TRAILING))
+        TO WS-SIGNATURE-LEN
+    IF WS-SIGNATURE = SPACES
+        MOVE 0 TO WS-SIGNATURE-LEN
+    END-IF
+    MOVE 0 TO WS-COUNT
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > WS-SIGNATURE-LEN
+        IF NOT (WS-SIGNATURE(I:1) IS ALPHABETIC-LOWER
+                OR WS-SIGNATURE(I:1) IS NUMERIC
+                OR WS-SIGNATURE(I:1) = "-" OR WS-SIGNATURE(I:1) = ":")
+           OR WS-SIGNATURE(I:1) = SPACE
+            ADD 1 TO WS-COUNT
+        END-IF
+    END-PERFORM
+    IF WS-SIGNATURE-LEN = 0 OR WS-SIGNATURE-LEN > 64 OR WS-COUNT > 0
+       OR WS-SIGNATURE(1:1) IS NOT ALPHABETIC-LOWER
+        DISPLAY "   ERROR  [" FUNCTION TRIM(WS-SIGNATURE)
+                "] is not a command name: use lowercase letters, digits,"
+        DISPLAY "          - and :, starting with a letter."
+        DISPLAY " "
+        MOVE 1 TO WS-EXIT-CODE
+        MOVE "N" TO WS-OK
+        EXIT PARAGRAPH
+    END-IF
+    MOVE "N" TO WS-FOUND
+    EVALUATE WS-SIGNATURE
+        WHEN "list" WHEN "route:list" WHEN "migrate" WHEN "migrate:fresh"
+        WHEN "down" WHEN "up" WHEN "serve" WHEN "test"
+        WHEN "make:controller" WHEN "make:model" WHEN "make:migration"
+        WHEN "make:job" WHEN "make:command"
+        WHEN "queue:work" WHEN "queue:failed" WHEN "queue:retry"
+        WHEN "queue:forget" WHEN "queue:flush" WHEN "queue:clear"
+        WHEN "queue:restart"
+        WHEN "schedule:run" WHEN "schedule:work" WHEN "schedule:list"
+            MOVE "Y" TO WS-FOUND
+    END-EVALUATE
+    IF WS-FOUND = "N"
+        CALL "ConsoleRoutes" USING "first" WS-CMD-KIND WS-CMD-NAME
+             WS-CMD-PROGRAM WS-CMD-REST
+        PERFORM UNTIL WS-CMD-KIND = SPACES
+            IF WS-CMD-KIND = "command" AND WS-CMD-NAME = WS-SIGNATURE
+                MOVE "Y" TO WS-FOUND
+            END-IF
+            CALL "ConsoleRoutes" USING "next" WS-CMD-KIND WS-CMD-NAME
+                 WS-CMD-PROGRAM WS-CMD-REST
+        END-PERFORM
+    END-IF
+    IF WS-FOUND = "Y"
+        DISPLAY "   ERROR  Command [" WS-SIGNATURE(1:WS-SIGNATURE-LEN)
+                "] already exists. Choose another with --command=name."
+        DISPLAY " "
+        MOVE 1 TO WS-EXIT-CODE
+        MOVE "N" TO WS-OK
+    END-IF.
+
+REGISTER-COMMAND.
+    *> command  app:send-emails  SendEmails  Command description
+    MOVE "Y" TO WS-OK
+    MOVE "routes/console.txt" TO WS-LIST-PATH
+    OPEN EXTEND LIST-FILE
+    IF WS-FS(1:1) NOT = "0"
+        DISPLAY "   ERROR  Could not write routes/console.txt"
+                " (file status " WS-FS ")."
+        DISPLAY " "
+        MOVE 1 TO WS-EXIT-CODE
+        MOVE "N" TO WS-OK
+        EXIT PARAGRAPH
+    END-IF
+    MOVE SPACES TO LIST-LINE
+    STRING "command   " WS-SIGNATURE(1:WS-SIGNATURE-LEN) "  "
+           WS-CLASS(1:WS-CLASS-LEN) "  Command description"
+        DELIMITED BY SIZE INTO LIST-LINE
+    END-STRING
+    WRITE LIST-LINE
+    CLOSE LIST-FILE.
+
+*> ---------------------------------------------------------------
 *> Names
 *> ---------------------------------------------------------------
 CHECK-CLASS-NAME.
-    *> A controller, model or job is a COBOL program, so its name must be
-    *> a valid PROGRAM-ID: letters and digits, at most 31 characters
+    *> A controller, model, job or command is a COBOL program, so its
+    *> name must be a valid PROGRAM-ID: letters and digits, at most 31
+    *> characters
     MOVE "Y" TO WS-OK
     IF WS-CLASS-LEN > 31
        OR WS-CLASS(1:WS-CLASS-LEN) IS NOT PROGRAM-NAME-CHAR
@@ -980,6 +1205,11 @@ REPLACE-PLACEHOLDERS.
     MOVE 11 TO WS-TOKEN-LEN
     MOVE WS-SNAKE TO WS-VALUE
     MOVE WS-SNAKE-LEN TO WS-VALUE-LEN
+    PERFORM REPLACE-PLACEHOLDER
+    MOVE "{{ command }}" TO WS-TOKEN
+    MOVE 13 TO WS-TOKEN-LEN
+    MOVE WS-SIGNATURE TO WS-VALUE
+    MOVE WS-SIGNATURE-LEN TO WS-VALUE-LEN
     PERFORM REPLACE-PLACEHOLDER.
 
 REPLACE-PLACEHOLDER.

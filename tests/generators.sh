@@ -1,15 +1,16 @@
 #!/bin/sh
 # ===============================================================
-# tests/generators.sh: do make:model, make:migration and make:job
-# generate code that builds and works?
+# tests/generators.sh: do make:model, make:migration, make:job and
+# make:command generate code that builds and works?
 #
 #   sh tests/generators.sh
 #
 # Runs in a scratch copy of the app, so this checkout is not touched:
-# generates models, migrations and a job, checks that bad names are
-# refused, adds a column, builds, migrates, and runs a feature test
-# that drives a generated model. Then two workers share a queue of
-# the generated job, and each job must run exactly once.
+# generates models, migrations, a job and commands, checks that bad
+# names are refused, adds a column, builds, migrates, and runs a
+# feature test that drives a generated model. Then two workers share
+# a queue of the generated job, and each job must run exactly once.
+# Last, the scheduler runs the generated job and command.
 # ===============================================================
 set -eu
 
@@ -119,6 +120,28 @@ expect_error "refuses a job named like a framework program" \
     "already the name" ./artisan make:job Dispatch
 expect_error "refuses a lowercase job name" "capital letter" \
     ./artisan make:job podcast
+
+expect_ok "makes a command" ./artisan make:command SendEmails
+expect_file "writes the command program" \
+    app/Console/Commands/SendEmails.cbl "PROGRAM-ID. SendEmails."
+expect_file "registers it as app:send-emails" \
+    routes/console.txt "^command   app:send-emails  SendEmails  Command description$"
+expect_ok "names a command with --command" \
+    ./artisan make:command --command=mail:digest SendDigest
+expect_file "...and registers it by that name" \
+    routes/console.txt "^command   mail:digest  SendDigest  "
+expect_error "refuses a command that exists" "already exists" \
+    ./artisan make:command SendEmails
+expect_error "refuses a command name that is taken" "already exists" \
+    ./artisan make:command SendOthers --command=app:send-emails
+expect_error "refuses the name of a built-in command" "already exists" \
+    ./artisan make:command Worker --command=queue:work
+expect_error "refuses a bad command name" "is not a command name" \
+    ./artisan make:command Shouty --command=Mail:Send
+expect_error "refuses a command named like a framework program" \
+    "already the name" ./artisan make:command ScheduleRun
+expect_error "refuses an unknown option for make:command" \
+    "option does not exist" ./artisan make:command Other --force
 
 # Give the job some work: log what it got, and take 50ms over it
 awk '{ print }
@@ -341,6 +364,61 @@ if grep -q 'ProcessPodcast .* DONE' worker1.out \
     pass "both workers took jobs"
 else
     fail "both workers took jobs"; show "$(cat worker1.out worker2.out)"
+fi
+
+# The generated commands run once built, and show in ./artisan list
+make >/dev/null 2>&1
+expect_ok "runs the generated command" ./artisan app:send-emails
+expect_ok "runs the one named with --command" ./artisan mail:digest
+if ./artisan list | grep -q "^    mail:digest *Command description$"; then
+    pass "lists the app's commands under their namespace"
+else
+    fail "lists the app's commands under their namespace"; show "$(./artisan list)"
+fi
+expect_error "says a command that is not defined is not" "is not defined" \
+    ./artisan mail:nothing
+
+# The scheduler: the generated job and command, every minute
+cat >> routes/console.txt <<'EOF'
+schedule  everyMinute  job      ProcessPodcast
+schedule  everyMinute  command  mail:digest --quiet
+EOF
+sched() {
+    DB_PATH=storage/testing LOG_CHANNEL=single LOG_PATH=scheduler.log \
+        QUEUE_CONNECTION=database ./artisan "$@"
+}
+if out=$(sched schedule:run 2>&1) \
+    && printf '%s' "$out" | grep -q "Running \[ProcessPodcast\] .* DONE" \
+    && printf '%s' "$out" | grep -q "Running \['artisan' mail:digest --quiet\] .* DONE"; then
+    pass "schedule:run dispatches the job and runs the command"
+else
+    fail "schedule:run dispatches the job and runs the command"; show "$out"
+fi
+if out=$(sched queue:work --stop-when-empty 2>&1) \
+    && printf '%s' "$out" | grep -q "ProcessPodcast .* DONE"; then
+    pass "a worker runs the job the scheduler dispatched"
+else
+    fail "a worker runs the job the scheduler dispatched"; show "$out"
+fi
+if out=$(sched schedule:list 2>&1) \
+    && printf '%s' "$out" | grep -q "^  \* \* \* \* \*  *ProcessPodcast \.* Next Due: " \
+    && printf '%s' "$out" | grep -q "^  \* \* \* \* \*  *./artisan mail:digest --quiet "; then
+    pass "schedule:list lists the tasks and when they are next due"
+else
+    fail "schedule:list lists the tasks and when they are next due"; show "$out"
+fi
+printf 'schedule  sometimes  job  ProcessPodcast\n' >> routes/console.txt
+expect_error "schedule:run fails on a frequency it does not know" \
+    "is not a frequency the scheduler knows" sched schedule:run
+sched schedule:work > schedule-work.out 2>&1 & sw=$!
+sleep 1
+kill "$sw" 2>/dev/null || true
+wait "$sw" 2>/dev/null || true
+if grep -q "Running scheduled tasks every minute." schedule-work.out; then
+    pass "schedule:work starts, and stops when it is told to"
+else
+    fail "schedule:work starts, and stops when it is told to"
+    show "$(cat schedule-work.out)"
 fi
 
 # build/programs.txt must forget a program whose file is gone

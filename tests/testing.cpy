@@ -25,3 +25,5 @@
     05 TS-ACCEPT                PIC X(256).
     05 TS-CONTENT-TYPE          PIC X(128).
     05 TS-REQUESTED-WITH        PIC X(32).
+    *> RunArtisan: the exit code of the last command it ran
+    05 TS-EXIT-CODE             PIC S9(9).

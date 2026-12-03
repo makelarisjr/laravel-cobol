@@ -1,0 +1,5 @@
+# Tasks the scheduler can't run, around one it can
+schedule  sometimes      job      TestFlakyJob
+schedule  everyMinute    job      TestMissingJob
+schedule  everyMinute    task     TestFlakyJob
+schedule  everyMinute    job      TestRecordingJob

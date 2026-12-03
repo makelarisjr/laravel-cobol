@@ -18,7 +18,7 @@ cp .env.example .env              # optional: every setting has a default
 make                              # builds public/index.cgi, ./artisan, build/run-tests
 ./artisan migrate                 # creates the tables in storage/database
 ./artisan serve                   # http://127.0.0.1:8000 (needs python3); register at /register
-./artisan test                    # 239 feature tests
+./artisan test                    # 254 feature tests
 sh tests/http.sh                  # 11 more, over real HTTP (needs curl and python3)
 ```
 
@@ -55,11 +55,15 @@ any missing table when it starts.
 - **Queue workers** are more containers of the same image, on the same volume:
   `docker run -v laravel-cobol-storage:/app/storage laravel-cobol ./artisan queue:work`
   (see [Queues](#queues)).
+- **The scheduler** is one more:
+  `docker run -v laravel-cobol-storage:/app/storage laravel-cobol ./artisan schedule:work`
+  (see [Scheduling and commands](#scheduling-and-commands)).
 
 `sh tests/docker.sh` builds the image, starts a container and checks it over
 HTTP: pages, CSS, registering, logging in and out, a form and its CSRF token,
 rate limits, an API token and requests that carry it, maintenance mode, a
-queue worker, and a login, a token and data that survive a restart. CI runs it on every push.
+queue worker, the scheduler and an app command, and a login, a token and data
+that survive a restart. CI runs it on every push.
 
 ## How a request flows
 
@@ -113,6 +117,9 @@ Laravel's `public/index.php` finds the app in `__DIR__.'/../'`.
 | `dispatch()`, `Queue::`              | `framework/Queue.cbl`, `framework/copybooks/queue.cpy`, `jobcontext.cpy` |
 | `config/queue.php`, the `jobs` and `failed_jobs` tables | `QUEUE_CONNECTION`, `QUEUE_RETRY_AFTER` in `.env`; `framework/QueueStore.cbl` (`jobs.dat`, `failed_jobs.dat`) |
 | `queue:work` and the other `queue:` commands | `framework/QueueWorker.cbl`                    |
+| `routes/console.php`                 | `routes/console.txt`: the app's commands and the schedule |
+| `app/Console/Commands/*.php`         | `app/Console/Commands/*.cbl`, one program per command  |
+| `schedule:run`, `schedule:work`, `schedule:list` | `framework/Schedule.cbl`                   |
 | `vendor/laravel/framework`           | `framework/`                                           |
 | `.env`, `env()`                      | `.env`, `CALL "Env"`                                   |
 | `Log::`, `config/logging.php`        | `framework/Log.cbl`; `LOG_CHANNEL`, `LOG_PATH`, `LOG_LEVEL` in `.env` |
@@ -797,6 +804,78 @@ how it ended:
 `JobAssertThrew` check the rest. `QueueWork` runs the real worker inside the
 test, on the test database: `CALL "QueueWork" USING "--stop-when-empty"`.
 
+## Scheduling and commands
+
+`routes/console.txt` is `routes/console.php`: the app's own artisan commands,
+and the tasks the scheduler runs.
+
+```text
+command   inspire        InspireCommand   Display an inspiring quote
+command   mail:digest    SendDigest       Send the daily digest
+
+schedule  hourly         job      PruneStaleUploads
+schedule  daily          command  mail:digest --queue=mail
+```
+
+A command is a program in `app/Console/Commands`, made with
+`./artisan make:command SendDigest --command=mail:digest`, which also adds its
+line (without `--command`, it is `app:send-digest`, as in Laravel). It gets the
+command line, and its `RETURN-CODE` is the exit code:
+
+```cobol
+PROCEDURE DIVISION USING CONSOLE-INPUT.
+    *> ./artisan mail:digest weekly --queue=mail
+    *> CI-ARGUMENT(1) is "weekly"                     $this->argument('period')
+    CALL "ConsoleOption" USING CONSOLE-INPUT "queue" WS-QUEUE   *> $this->option('queue')
+    ...
+    MOVE 0 TO RETURN-CODE                             *> return Command::SUCCESS;
+    GOBACK.
+```
+
+`./artisan list` lists the app's commands with the framework's, and the
+description is the rest of the line. The example app has Laravel's `inspire`.
+
+A `schedule` line is `Schedule::job(new PruneStaleUploads)->hourly()` or
+`Schedule::command('mail:digest --queue=mail')->daily()`. When a task is due,
+the scheduler dispatches the job (with no data) for a worker to run, or runs
+`./artisan` with the command line, in a process of its own, as Laravel does.
+The frequencies are `everyMinute`, `everyTwoMinutes`, `everyFiveMinutes`,
+`everyTenMinutes`, `everyFifteenMinutes`, `everyThirtyMinutes`, `hourly`,
+`daily` (at midnight) and `weekly` (Sunday at midnight), in UTC.
+
+Run the scheduler the way Laravel's documentation says, from cron:
+
+```sh
+* * * * * cd /path/to/app && ./artisan schedule:run >> /dev/null 2>&1
+```
+
+or keep `./artisan schedule:work` running, which runs `schedule:run` at the
+start of every minute. Its output is Laravel's:
+
+```text
+   INFO  Running scheduled tasks.
+
+  2026-12-03 21:00:00 Running [PruneStaleUploads] ............... 3.12ms DONE
+  2026-12-03 21:00:00 Running ['artisan' mail:digest --queue=mail] .. 41.07ms DONE
+```
+
+A task that can't be dispatched, a command that exits with an error, and a
+line the scheduler can't read are logged, and `schedule:run` exits with 1; the
+other tasks still run. `./artisan schedule:list` shows each task's cron
+expression and when it is next due.
+
+Tests can run a command, or the scheduler, at a moment of their choosing:
+
+```cobol
+    CALL "UseConsoleRoutes" USING "tests/Fixtures/console.txt"   *> another schedule, for this test
+    CALL "QueueFake"
+    CALL "TravelTo" USING "2026-12-06 00:00:00"                 *> $this->travelTo(...)
+    CALL "RunArtisan" USING "schedule:run"                       *> $this->artisan('schedule:run')
+    CALL "AssertExitCode" USING "0"                              *>     ->assertExitCode(0)
+    CALL "QueueAssertPushed" USING "PruneStaleUploads"
+    CALL "RunArtisan" USING "mail:digest weekly"
+```
+
 ## What was ported
 
 - **Routing**: `{id}` parameters, first match wins, 404, and 405 (with an
@@ -843,6 +922,11 @@ test, on the test database: `CALL "QueueWork" USING "--stop-when-empty"`.
   `queue:clear`; Laravel's output and messages; `Queue::fake` with
   `assertPushed`, `assertPushedOn`, `assertNotPushed` and
   `assertNothingPushed`.
+- **Scheduling and commands**: `routes/console.php` as `routes/console.txt`;
+  `Artisan::command` with `purpose`, `argument()` and `option()`;
+  `Schedule::job` and `Schedule::command` with `everyMinute` up to `weekly`;
+  `schedule:run`, `schedule:work` and `schedule:list`, with Laravel's output;
+  `make:command` with `--command`; the `inspire` command.
 - **HTTP client**: `Http::get`, `head`, `post`, `put`, `patch`, `delete` and
   `send`; `baseUrl`, `withHeaders`, `withToken`, `withBasicAuth`, `accept`,
   `acceptJson`, `withUserAgent`, `asJson`, `asForm`, `withBody`, `timeout`,
@@ -884,9 +968,11 @@ test, on the test database: `CALL "QueueWork" USING "--stop-when-empty"`.
   Email is a unique alternate key of the indexed file, so the file itself refuses
   duplicates, on create and on update.
 - **Artisan**: `route:list`, `make:controller`, `make:model` (with
-  `--migration`), `make:migration`, `make:job`, `migrate`, `migrate:fresh`,
-  `queue:work`, `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`,
-  `queue:clear`, `queue:restart`, `down`, `up`, `serve`, `test`.
+  `--migration`), `make:migration`, `make:job`, `make:command`, `migrate`,
+  `migrate:fresh`, `queue:work`, `queue:failed`, `queue:retry`, `queue:forget`,
+  `queue:flush`, `queue:clear`, `queue:restart`, `schedule:run`,
+  `schedule:work`, `schedule:list`, `down`, `up`, `serve`, `test`, and the
+  app's own commands.
 - **Testing**: in-process `Get`/`PostForm` calls through the Kernel with a cookie
   jar, the CSRF token added to form posts automatically, `FollowRedirect`,
   `AssertRedirect`, `AssertSessionHasErrors`, `AssertSessionMissing`, header
@@ -896,7 +982,7 @@ test, on the test database: `CALL "QueueWork" USING "--stop-when-empty"`.
   `AssertJsonValidationErrors`, `AssertExactJson`, `AssertNoContent`,
   `AssertEquals`, `AssertStringContains`, `CreateUser`, `ActingAs`,
   `AssertAuthenticated`, `AssertGuest`, `FromIp`, `FreezeTime`, `Travel`,
-  `TravelBack`, `HttpAssertSent` (with `HttpAssertSentHeader` and
+  `TravelTo`, `TravelBack`, `HttpAssertSent` (with `HttpAssertSentHeader` and
   `HttpAssertSentBody`), `HttpAssertNotSent`, `HttpAssertSentCount`,
   `HttpAssertNothingSent`, `ProcessAssertRan` (with `ProcessAssertRanWithEnv`,
   `ProcessAssertRanInPath` and `ProcessAssertRanWithInput`),
@@ -904,14 +990,16 @@ test, on the test database: `CALL "QueueWork" USING "--stop-when-empty"`.
   `QueueAssertPushed` (and `On`, `With`, `Times`), `QueueAssertNotPushed`,
   `QueueAssertNothingPushed`, `RunJob` with `JobAssertReleased`,
   `JobAssertNotReleased`, `JobAssertFailed`, `JobAssertNotFailed` and
-  `JobAssertThrew`, `QueueWork`, `AssertLogged`, `AssertNotLogged`,
+  `JobAssertThrew`, `QueueWork`, `RunArtisan` with `AssertExitCode`,
+  `UseConsoleRoutes`, `AssertLogged`, `AssertNotLogged`,
   `AssertNothingLogged`, `Skip`, a separate test database and session
   directory, and `RefreshDatabase`. Every test starts with an empty rate
-  limiter, the real clock, no HTTP, process or queue fakes and an empty log,
-  as a fresh Laravel app would.
-  `sh tests/generators.sh` checks that generated models and jobs build and
-  work, in a scratch copy of the app, and that two workers sharing a queue run
-  each job exactly once; `sh tests/docker.sh` checks the Docker image.
+  limiter, the real clock, no HTTP, process or queue fakes, an empty log and
+  `routes/console.txt`, as a fresh Laravel app would.
+  `sh tests/generators.sh` checks that generated models, jobs and commands
+  build and work, in a scratch copy of the app, that two workers sharing a
+  queue run each job exactly once, and that the scheduler runs the generated
+  job and command; `sh tests/docker.sh` checks the Docker image.
 
 ## COBOL-specific safeguards
 
@@ -979,6 +1067,15 @@ until the worker is stopped. A job that runs longer than `QUEUE_RETRY_AFTER`
 is taken by a second worker while the first still has it, so keep it well
 above the longest job, as in Laravel. Every reserve reads the jobs table from
 the start, so workers slow down when many thousands of jobs are waiting.
+
+The scheduler knows the frequencies above, in UTC: no cron expressions,
+`timezone()`, `between()` or `when()`. Nothing stops a task from overlapping
+itself (`withoutOverlapping()`) or running on two servers (`onOneServer()`):
+run one scheduler. Tasks run one after another, so a `schedule:run` that takes
+longer than a minute makes `schedule:work` miss the minutes it ran through
+(cron would start them alongside). A scheduled command's output is thrown away, and a command's arguments are words split on spaces, without
+quoting. A command's signature isn't parsed, so the program checks its own
+arguments.
 
 Rate limits count the address the connection comes from (`REMOTE_ADDR`). Behind
 a reverse proxy, or anything else that forwards connections, every guest has the

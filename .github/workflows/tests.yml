@@ -15,15 +15,18 @@ jobs:
     container: ubuntu:26.04
     steps:
       - uses: actions/checkout@v5
-      - name: Install GnuCOBOL and libsodium
+      - name: Install GnuCOBOL, libsodium, and curl for the HTTP client
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y gnucobol3 libsodium-dev make
+          DEBIAN_FRONTEND=noninteractive apt-get install -y gnucobol3 libsodium-dev make \
+            curl python3
           cobc --version | head -n 1
       - name: Build
         run: make
       - name: Test
         run: ./artisan test
+      - name: Test the HTTP client against a real server
+        run: sh tests/http.sh
       - name: Test the generators
         run: sh tests/generators.sh
 

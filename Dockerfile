@@ -24,10 +24,11 @@ RUN make && ./artisan test
 FROM debian:trixie-slim
 
 # libcob is the GnuCOBOL runtime the programs are linked against,
-# libsodium the library that hashes passwords
+# libsodium the library that hashes passwords, and curl (with the
+# CA certificates https needs) what the HTTP client sends requests with
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        libcob4t64 libsodium23 lighttpd \
+        ca-certificates curl libcob4t64 libsodium23 lighttpd \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

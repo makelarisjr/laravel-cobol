@@ -21,6 +21,9 @@ COPY "testing.cpy".
 01 WS-SUITE                     PIC X(31).
 01 WS-PASSED-EDIT               PIC Z(3)9.
 01 WS-FAILED-EDIT               PIC Z(3)9.
+01 WS-SKIPPED-EDIT              PIC Z(3)9.
+01 WS-COUNTS                    PIC X(80).
+01 WS-PTR                       PIC 9(4) COMP.
 01 WS-ASSERTIONS-EDIT           PIC Z(5)9.
 PROCEDURE DIVISION.
     *> Like phpunit.xml: the tests get a database and sessions of
@@ -34,7 +37,7 @@ PROCEDURE DIVISION.
     *> ...and a cache in memory (CACHE_STORE=array), which It empties
     *> before every test
     SET ENVIRONMENT "CACHE_STORE" TO "array"
-    MOVE 0 TO TS-PASSED TS-FAILED TS-ASSERTIONS
+    MOVE 0 TO TS-PASSED TS-FAILED TS-SKIPPED TS-ASSERTIONS
     MOVE "N" TO TS-IN-TEST
     OPEN INPUT SUITES-FILE
     IF WS-FS NOT = "00"
@@ -63,20 +66,33 @@ PROCEDURE DIVISION.
     *> Leave no session file behind
     CALL "ResetSession"
 
+    *> "Tests:    1 failed, 2 skipped, 70 passed (230 assertions)"
     MOVE TS-PASSED TO WS-PASSED-EDIT
     MOVE TS-FAILED TO WS-FAILED-EDIT
+    MOVE TS-SKIPPED TO WS-SKIPPED-EDIT
     MOVE TS-ASSERTIONS TO WS-ASSERTIONS-EDIT
+    MOVE SPACES TO WS-COUNTS
+    MOVE 1 TO WS-PTR
+    IF TS-FAILED > 0
+        STRING FUNCTION TRIM(WS-FAILED-EDIT) " failed, "
+            DELIMITED BY SIZE INTO WS-COUNTS WITH POINTER WS-PTR
+        END-STRING
+    END-IF
+    IF TS-SKIPPED > 0
+        STRING FUNCTION TRIM(WS-SKIPPED-EDIT) " skipped, "
+            DELIMITED BY SIZE INTO WS-COUNTS WITH POINTER WS-PTR
+        END-STRING
+    END-IF
+    STRING FUNCTION TRIM(WS-PASSED-EDIT) " passed ("
+           FUNCTION TRIM(WS-ASSERTIONS-EDIT) " assertions)"
+        DELIMITED BY SIZE INTO WS-COUNTS WITH POINTER WS-PTR
+    END-STRING
+    DISPLAY " "
+    DISPLAY "  Tests:    " FUNCTION TRIM(WS-COUNTS)
     DISPLAY " "
     IF TS-FAILED > 0
-        DISPLAY "  Tests:    " FUNCTION TRIM(WS-FAILED-EDIT) " failed, "
-                FUNCTION TRIM(WS-PASSED-EDIT) " passed ("
-                FUNCTION TRIM(WS-ASSERTIONS-EDIT) " assertions)"
-        DISPLAY " "
         MOVE 1 TO RETURN-CODE
     ELSE
-        DISPLAY "  Tests:    " FUNCTION TRIM(WS-PASSED-EDIT) " passed ("
-                FUNCTION TRIM(WS-ASSERTIONS-EDIT) " assertions)"
-        DISPLAY " "
         MOVE 0 TO RETURN-CODE
     END-IF
     STOP RUN.

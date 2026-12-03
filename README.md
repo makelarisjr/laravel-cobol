@@ -4,8 +4,8 @@ Laravel, ported to COBOL (GnuCOBOL 3.2).
 
 It has routing, middleware, controllers, Blade templates, sessions, CSRF
 protection, forms with validation and old input, authentication with Argon2id
-password hashing, rate limiting, a model stored in an indexed file, an `artisan`
-command line and Pest-style tests. The home page is Laravel 13's welcome page, rendered by
+password hashing, rate limiting, an HTTP client for calling other APIs, a model
+stored in an indexed file, an `artisan` command line and Pest-style tests. The home page is Laravel 13's welcome page, rendered by
 COBOL.
 
 ## Quick start
@@ -16,7 +16,8 @@ cp .env.example .env              # optional: every setting has a default
 make                              # builds public/index.cgi, ./artisan, build/run-tests
 ./artisan migrate                 # creates storage/database/users.dat
 ./artisan serve                   # http://127.0.0.1:8000 (needs python3); register at /register
-./artisan test                    # 72 feature tests
+./artisan test                    # 99 feature tests
+sh tests/http.sh                  # 11 more, over real HTTP (needs curl and python3)
 ```
 
 It needs GnuCOBOL 3.2 built with indexed-file support (Homebrew's and Debian's
@@ -34,8 +35,8 @@ docker build -t laravel-cobol .
 docker run -p 8080:8080 -v laravel-cobol-storage:/app/storage laravel-cobol
 ```
 
-The image is Debian 13 with GnuCOBOL's runtime, libsodium and lighttpd
-([`docker/lighttpd.conf`](docker/lighttpd.conf)). lighttpd serves the files in
+The image is Debian 13 with GnuCOBOL's runtime, libsodium, lighttpd
+([`docker/lighttpd.conf`](docker/lighttpd.conf)) and curl, for the HTTP client. lighttpd serves the files in
 `public/` and hands every other URL to `public/index.cgi`. The build runs the
 tests, so a failing test stops it. The container runs as `www-data` and creates
 any missing table when it starts.
@@ -93,6 +94,7 @@ Laravel's `public/index.php` finds the app in `__DIR__.'/../'`.
 | `resources/views/*.blade.php`        | `resources/views/*.blade.html`                         |
 | `storage/framework/sessions`         | `storage/framework/sessions` (the file driver)         |
 | `config/cache.php`, `storage/framework/cache` | `CACHE_STORE`, `CACHE_PATH` in `.env`; `storage/framework/cache` (the file store) |
+| `Http::` (the HTTP client)           | `framework/HttpClient.cbl`, `framework/copybooks/httpclient.cpy` |
 | `vendor/laravel/framework`           | `framework/`                                           |
 | `.env`, `env()`                      | `.env`, `CALL "Env"`                                   |
 | `php artisan`                        | `./artisan`                                            |
@@ -311,6 +313,77 @@ ends up in a file name. `CACHE_STORE=array` keeps them in memory instead, for
 the life of the process, which is what the tests use. Tests move the clock with
 `FreezeTime` and `Travel`, like `$this->travel(61)->seconds()`.
 
+## HTTP client
+
+The `Http` facade, for calling other services' APIs over http and https. A
+request is built up with `Http...` calls and then sent:
+
+```cobol
+COPY "httpclient.cpy".
+...
+    INITIALIZE PENDING-REQUEST
+    CALL "HttpWithToken" USING PENDING-REQUEST WS-TOKEN     *> Http::withToken($token)
+    CALL "HttpData" USING PENDING-REQUEST "name" "Ada"       *>   ->post($url, ['name' => 'Ada',
+    CALL "HttpDataJson" USING PENDING-REQUEST "age" "36"     *>                 'age' => 36])
+    CALL "HttpPost" USING PENDING-REQUEST
+        "https://api.example.com/users" CLIENT-RESPONSE
+    IF RETURN-CODE NOT = 0
+        *> No response: "cURL error 6: Could not resolve host: api.example.com"
+        DISPLAY FUNCTION TRIM(CLIENT-EXCEPTION) UPON SYSERR
+    ELSE
+        IF CLIENT-SUCCESSFUL                                 *> $response->successful()
+            CALL "HttpJson" USING CLIENT-RESPONSE "data.id" WS-ID   *> $response->json('data.id')
+        END-IF
+    END-IF
+```
+
+It behaves as Laravel's does:
+
+- Data goes as JSON in a POST, PUT, PATCH or DELETE, as a form after
+  `HttpAsForm`, and in the query string of a GET.
+- Redirects are followed, up to five. A request times out after 30 seconds, or
+  10 to connect (`HttpTimeout`, `HttpConnectTimeout`, `HttpWithoutRedirecting`).
+- A 4xx or 5xx is a response, not an error. `CLIENT-STATUS` holds the status,
+  with `CLIENT-OK`, `CLIENT-SUCCESSFUL`, `CLIENT-REDIRECT`, `CLIENT-FAILED`,
+  `CLIENT-CLIENT-ERROR` and `CLIENT-SERVER-ERROR` as conditions on it.
+  `RETURN-CODE` is 1 only where Laravel throws: when no response came, or when a
+  response failed after `HttpThrow`, or after `HttpRetry` used up its tries.
+  `CLIENT-EXCEPTION` then holds the exception's message.
+
+The other builders are `HttpBaseUrl`, `HttpWithHeader`, `HttpWithBasicAuth`,
+`HttpAccept`, `HttpAcceptJson`, `HttpWithUserAgent`, `HttpAsJson`,
+`HttpWithBody` and `HttpWithoutVerifying`. `HttpResponseHeader` reads a
+response header. `HttpJson` and `HttpJsonCount` read the body by dot path, and
+`JsonGet` and `JsonCount` do the same for any JSON text.
+
+Requests go out through the `curl` command, which comes with macOS (on Debian
+or Ubuntu, `apt install curl`). The obvious route, calling libcurl from COBOL,
+doesn't work everywhere: libcurl takes every option through
+`curl_easy_setopt()`, a C function with variable arguments, and COBOL can't
+pass those on Apple's arm64. Instead, each request is written as a curl config
+file (`curl --config`), URL and headers included, so nothing from a request
+passes through a shell. The files go in `TMPDIR` (default `/tmp`), readable
+only by the app's user, and are deleted afterwards. curl is held to http and
+https, redirects included, and to TLS 1.2 or later.
+
+Tests fake the other end, as with `Http::fake()`:
+
+```cobol
+    CALL "HttpFake" USING "api.example.com/*" "201" '{"data": {"id": 7}}'
+    CALL "HttpPreventStrayRequests"        *> anything else fails instead of going out
+    ...                                    *> the code under test
+    CALL "HttpAssertSent" USING "POST" "https://api.example.com/users"
+    CALL "HttpAssertSentHeader" USING "Authorization" "Bearer secret"
+    CALL "HttpAssertSentBody" USING '{"name":"Ada","age":36}'
+```
+
+`HttpFakeSequence` lines up several responses for one pattern, and
+`HttpFakeHeader` adds a header to the last fake. As in Laravel, a request that
+no fake matches is sent for real unless stray requests are prevented.
+`sh tests/http.sh` starts a small echo server (`tests/http-echo-server.py`)
+and runs the tests against it, so `HttpClientCurlTest` sends real requests
+through curl; under a plain `./artisan test` that suite is skipped.
+
 ## What was ported
 
 - **Routing**: `{id}` parameters, first match wins, 404, and 405 when the path exists
@@ -331,6 +404,14 @@ the life of the process, which is what the tests use. Tests move the clock with
   `guests|users`), its headers and 429 response, and the `RateLimiter` facade:
   `hit`, `tooManyAttempts`, `attempts`, `remaining`, `availableIn`, `clear`.
   The cache has a file store and an array store.
+- **HTTP client**: `Http::get`, `head`, `post`, `put`, `patch`, `delete` and
+  `send`; `baseUrl`, `withHeaders`, `withToken`, `withBasicAuth`, `accept`,
+  `acceptJson`, `withUserAgent`, `asJson`, `asForm`, `withBody`, `timeout`,
+  `connectTimeout`, `retry`, `withoutRedirecting`, `withoutVerifying` and
+  `throw`; the response's `status`, `ok`, `successful`, `redirect`, `failed`,
+  `clientError`, `serverError`, `header` and `json('dot.path')`; Laravel's
+  exception messages; `Http::fake` with URL patterns and sequences, and
+  `preventStrayRequests`.
 - **Sessions**: the file driver, a 40-character random id from `/dev/urandom` in
   an `HttpOnly`, `SameSite=Lax` cookie, `SESSION_LIFETIME` (minutes idle),
   `SESSION_COOKIE` and `SESSION_PATH` settings. An unknown or expired id is
@@ -368,10 +449,13 @@ the life of the process, which is what the tests use. Tests move the clock with
 - **Testing**: in-process `Get`/`PostForm` calls through the Kernel with a cookie
   jar, the CSRF token added to form posts automatically, `FollowRedirect`,
   `AssertRedirect`, `AssertSessionHasErrors`, `AssertSessionMissing`, header
-  assertions, `AssertEquals`, `CreateUser`, `ActingAs`, `AssertAuthenticated`,
-  `AssertGuest`, `FromIp`, `FreezeTime`, `Travel`, `TravelBack`, a separate test
-  database and session directory, and `RefreshDatabase`. Every test starts with
-  an empty rate limiter and the real clock, as a fresh Laravel app would.
+  assertions, `AssertEquals`, `AssertStringContains`, `CreateUser`, `ActingAs`,
+  `AssertAuthenticated`, `AssertGuest`, `FromIp`, `FreezeTime`, `Travel`,
+  `TravelBack`, `HttpAssertSent` (with `HttpAssertSentHeader` and
+  `HttpAssertSentBody`), `HttpAssertNotSent`, `HttpAssertSentCount`,
+  `HttpAssertNothingSent`, `Skip`, a separate test database and session
+  directory, and `RefreshDatabase`. Every test starts with an empty rate
+  limiter, the real clock and no HTTP fakes, as a fresh Laravel app would.
   `sh tests/generators.sh` checks that generated models build and work, in a
   scratch copy of the app, and `sh tests/docker.sh` checks the Docker image.
 
@@ -392,6 +476,9 @@ drops the rest. The framework guards against that wherever user input arrives:
 - A model whose row would not fit in the 1 KB model buffer reports an error
   instead of cutting the end off every row.
 - Line breaks are stripped from header values, so a header can't forge more headers.
+  The HTTP client refuses them outright in the headers it sends, as Guzzle does.
+- The HTTP client refuses a header, data value, URL or body that doesn't fit,
+  and an API response larger than 64 KB, rather than send or read part of it.
 - `-debug` builds stop with an error on an out-of-range subscript instead of
   corrupting memory.
 
@@ -404,6 +491,10 @@ and a 31-character limit on program names (which is why the maintenance
 middleware uses Laravel's older name, `CheckForMaintenanceMode`). The user list
 shows about 70 rows; past that it stops at a whole row and says it is
 incomplete.
+
+The HTTP client sends up to 16 headers and 32 data values of up to 1 KB each,
+in a URL of up to 2 KB or a body of up to 64 KB. It reads up to 48 response
+headers and a 64 KB body. Each request starts a curl process.
 
 Rate limits count the address the connection comes from (`REMOTE_ADDR`). Behind
 a reverse proxy, or anything else that forwards connections, every guest has the

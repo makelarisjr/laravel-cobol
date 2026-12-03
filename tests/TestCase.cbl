@@ -2,7 +2,9 @@
 *> TestCase.cbl: Pest-style helpers.
 *>   It               start a test:  it('does something'). Like a
 *>                    fresh Laravel app per test, it empties the
-*>                    rate limiter and puts the clock back.
+*>                    rate limiter, puts the clock back and forgets
+*>                    any Http fakes.
+*>   Skip             ->skip('reason'): the test can't run here
 *>   Get, PostForm    send a request through the Kernel, in-process,
 *>                    with the session cookie, like a browser. PostForm
 *>                    adds the session's _token unless the body has
@@ -21,6 +23,7 @@
 *>   AssertHeaderMissing   $response->assertHeaderMissing('Name')
 *>   AssertEquals     $this->assertEquals(3, $attempts): as numbers if
 *>                    both are, else as text
+*>   AssertStringContains  $this->assertStringContainsString($needle, $text)
 *>   AssertSessionHasErrors  $response->assertSessionHasErrors('field')
 *>   CreateUser       User::factory()->create([...]): a user with a
 *>                    hashed password; gives back the id
@@ -32,7 +35,14 @@
 *>   FreezeTime       $this->freezeTime()
 *>   Travel           $this->travel(61)->seconds()
 *>   TravelBack       $this->travelBack()
-*>   FinishTest       report the test that is running (✓ or ⨯)
+*>   HttpAssertSent   Http::assertSent(): a request with this method
+*>                    and URL (* is a wildcard) was sent. Then:
+*>     HttpAssertSentHeader  ...it had this header
+*>     HttpAssertSentBody    ...and this body
+*>   HttpAssertNotSent     Http::assertNotSent()
+*>   HttpAssertSentCount   Http::assertSentCount(2)
+*>   HttpAssertNothingSent Http::assertNothingSent()
+*>   FinishTest       report the test that is running (✓, ⨯ or -)
 *> ===============================================================
 
 IDENTIFICATION DIVISION.
@@ -49,11 +59,12 @@ PROCEDURE DIVISION USING L-DESCRIPTION.
     CALL "FinishTest"
     CALL "RateLimiterStore" USING "flush" " " WS-ATTEMPTS WS-RESET-AT
     CALL "Clock" USING "back" WS-SECONDS
+    CALL "HttpFakeReset"
     MOVE SPACES TO TS-IP
     MOVE "Y" TO TS-IN-TEST
     MOVE L-DESCRIPTION TO TS-DESCRIPTION
-    MOVE "N" TO TS-TEST-FAILED
-    MOVE SPACES TO TS-FAILURE
+    MOVE "N" TO TS-TEST-FAILED TS-TEST-SKIPPED
+    MOVE SPACES TO TS-FAILURE TS-SKIP-REASON
     GOBACK.
 END PROGRAM It.
 
@@ -65,14 +76,19 @@ WORKING-STORAGE SECTION.
 COPY "testing.cpy".
 PROCEDURE DIVISION.
     IF TS-IN-TEST = "Y"
-        IF TS-TEST-FAILED = "Y"
-            ADD 1 TO TS-FAILED
-            DISPLAY "  " X"E2A8AF" " " FUNCTION TRIM(TS-DESCRIPTION)
-            DISPLAY "      " FUNCTION TRIM(TS-FAILURE)
-        ELSE
-            ADD 1 TO TS-PASSED
-            DISPLAY "  " X"E29C93" " " FUNCTION TRIM(TS-DESCRIPTION)
-        END-IF
+        EVALUATE TRUE
+            WHEN TS-TEST-FAILED = "Y"
+                ADD 1 TO TS-FAILED
+                DISPLAY "  " X"E2A8AF" " " FUNCTION TRIM(TS-DESCRIPTION)
+                DISPLAY "      " FUNCTION TRIM(TS-FAILURE)
+            WHEN TS-TEST-SKIPPED = "Y"
+                ADD 1 TO TS-SKIPPED
+                DISPLAY "  - " FUNCTION TRIM(TS-DESCRIPTION) " " X"E28692" " "
+                        FUNCTION TRIM(TS-SKIP-REASON)
+            WHEN OTHER
+                ADD 1 TO TS-PASSED
+                DISPLAY "  " X"E29C93" " " FUNCTION TRIM(TS-DESCRIPTION)
+        END-EVALUATE
         MOVE "N" TO TS-IN-TEST
     END-IF
     GOBACK.
@@ -791,3 +807,248 @@ PROCEDURE DIVISION.
     CALL "Clock" USING "back" WS-SECONDS
     GOBACK.
 END PROGRAM TravelBack.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. Skip.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+LINKAGE SECTION.
+01 L-REASON                     PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-REASON.
+    *> CALL "Skip" USING "HTTP_ECHO_URL is not set": the test counts
+    *> as skipped, not passed. Assertions after it still run.
+    MOVE "Y" TO TS-TEST-SKIPPED
+    MOVE L-REASON TO TS-SKIP-REASON
+    GOBACK.
+END PROGRAM Skip.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertStringContains.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-LEN                       PIC 9(8) COMP.
+01 WS-COUNT                     PIC 9(8) COMP.
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+01 L-NEEDLE                     PIC X ANY LENGTH.
+01 L-TEXT                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-NEEDLE L-TEXT.
+    ADD 1 TO TS-ASSERTIONS
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(L-NEEDLE TRAILING)) TO WS-LEN
+    MOVE 0 TO WS-COUNT
+    IF WS-LEN > 0
+        INSPECT L-TEXT TALLYING WS-COUNT FOR ALL L-NEEDLE(1:WS-LEN)
+    END-IF
+    IF WS-COUNT = 0
+        MOVE SPACES TO WS-MESSAGE
+        STRING "Expected [" FUNCTION TRIM(L-TEXT) "] to contain ["
+               FUNCTION TRIM(L-NEEDLE) "]."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM AssertStringContains.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. HttpAssertSent.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "httpfake.cpy".
+01 WS-METHOD                    PIC X(8).
+01 WS-MATCH                     PIC X.
+01 WS-MESSAGE                   PIC X(300).
+01 I                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-METHOD                     PIC X ANY LENGTH.
+01 L-URL                        PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-METHOD L-URL.
+    *> Http::assertSent(fn ($request) => $request->method() == 'POST'
+    *>     && $request->url() == '...'). The URL may use * wildcards.
+    *> HttpAssertSentHeader and HttpAssertSentBody then look at the
+    *> first request that matched.
+    ADD 1 TO TS-ASSERTIONS
+    MOVE FUNCTION UPPER-CASE(L-METHOD) TO WS-METHOD
+    MOVE 0 TO HF-ASSERT-AT
+    PERFORM VARYING I FROM 1 BY 1
+            UNTIL I > HF-SENT-COUNT OR I > 16
+        IF HF-SENT-METHOD(I) = WS-METHOD
+            CALL "StrIs" USING L-URL HF-SENT-URL(I) WS-MATCH
+            IF WS-MATCH = "Y"
+                MOVE I TO HF-ASSERT-AT
+                EXIT PERFORM
+            END-IF
+        END-IF
+    END-PERFORM
+    IF HF-ASSERT-AT = 0
+        MOVE SPACES TO WS-MESSAGE
+        STRING "An expected request was not recorded: "
+               FUNCTION TRIM(WS-METHOD) " " FUNCTION TRIM(L-URL)
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM HttpAssertSent.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. HttpAssertNotSent.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "httpfake.cpy".
+01 WS-METHOD                    PIC X(8).
+01 WS-MATCH                     PIC X.
+01 WS-MESSAGE                   PIC X(300).
+01 I                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-METHOD                     PIC X ANY LENGTH.
+01 L-URL                        PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-METHOD L-URL.
+    ADD 1 TO TS-ASSERTIONS
+    MOVE FUNCTION UPPER-CASE(L-METHOD) TO WS-METHOD
+    PERFORM VARYING I FROM 1 BY 1
+            UNTIL I > HF-SENT-COUNT OR I > 16
+        IF HF-SENT-METHOD(I) = WS-METHOD
+            CALL "StrIs" USING L-URL HF-SENT-URL(I) WS-MATCH
+            IF WS-MATCH = "Y"
+                MOVE SPACES TO WS-MESSAGE
+                STRING "Unexpected request was recorded: "
+                       FUNCTION TRIM(WS-METHOD) " "
+                       FUNCTION TRIM(HF-SENT-URL(I))
+                    DELIMITED BY SIZE INTO WS-MESSAGE
+                END-STRING
+                CALL "RecordFailure" USING WS-MESSAGE
+                EXIT PERFORM
+            END-IF
+        END-IF
+    END-PERFORM
+    GOBACK.
+END PROGRAM HttpAssertNotSent.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. HttpAssertSentCount.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "httpfake.cpy".
+01 WS-EXPECTED                  PIC Z(3)9.
+01 WS-ACTUAL                    PIC Z(3)9.
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+01 L-COUNT                      PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-COUNT.
+    ADD 1 TO TS-ASSERTIONS
+    MOVE FUNCTION NUMVAL(L-COUNT) TO WS-EXPECTED
+    MOVE HF-SENT-COUNT TO WS-ACTUAL
+    IF WS-EXPECTED NOT = WS-ACTUAL
+        MOVE SPACES TO WS-MESSAGE
+        STRING "Expected " FUNCTION TRIM(WS-EXPECTED)
+               " requests to be sent, but " FUNCTION TRIM(WS-ACTUAL)
+               " were."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM HttpAssertSentCount.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. HttpAssertNothingSent.
+PROCEDURE DIVISION.
+    CALL "HttpAssertSentCount" USING "0"
+    GOBACK.
+END PROGRAM HttpAssertNothingSent.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. HttpAssertSentHeader.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "httpfake.cpy".
+01 WS-NAME                      PIC X(64).
+01 WS-MESSAGE                   PIC X(300).
+01 K                            PIC 9(4) COMP.
+01 I                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-NAME                       PIC X ANY LENGTH.
+01 L-VALUE                      PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-NAME L-VALUE.
+    *> $request->hasHeader('Name', 'value'), on the request
+    *> HttpAssertSent found
+    ADD 1 TO TS-ASSERTIONS
+    IF HF-ASSERT-AT = 0
+        CALL "RecordFailure" USING
+            "No request to look at: call HttpAssertSent first."
+        GOBACK
+    END-IF
+    MOVE HF-ASSERT-AT TO K
+    MOVE FUNCTION LOWER-CASE(L-NAME) TO WS-NAME
+    MOVE SPACES TO WS-MESSAGE
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > HF-SENT-HEADER-COUNT(K)
+        IF FUNCTION LOWER-CASE(HF-SENT-HEADER-NAME(K, I)) = WS-NAME
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    EVALUATE TRUE
+        WHEN I > HF-SENT-HEADER-COUNT(K)
+            STRING "The request had no [" FUNCTION TRIM(L-NAME)
+                   "] header."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        WHEN HF-SENT-HEADER-VALUE(K, I) NOT = L-VALUE
+            STRING "Header [" FUNCTION TRIM(L-NAME) "] was ["
+                   FUNCTION TRIM(HF-SENT-HEADER-VALUE(K, I)) "], not ["
+                   FUNCTION TRIM(L-VALUE) "]."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+    END-EVALUATE
+    IF WS-MESSAGE NOT = SPACES
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM HttpAssertSentHeader.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. HttpAssertSentBody.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "httpfake.cpy".
+01 WS-LEN                       PIC 9(8) COMP.
+01 WS-MESSAGE                   PIC X(300).
+01 K                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-BODY                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-BODY.
+    *> The body of the request HttpAssertSent found is exactly this
+    ADD 1 TO TS-ASSERTIONS
+    IF HF-ASSERT-AT = 0
+        CALL "RecordFailure" USING
+            "No request to look at: call HttpAssertSent first."
+        GOBACK
+    END-IF
+    MOVE HF-ASSERT-AT TO K
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(L-BODY TRAILING)) TO WS-LEN
+    IF WS-LEN NOT = HF-SENT-BODY-LEN(K)
+       OR HF-SENT-BODY(K) NOT = L-BODY
+        MOVE SPACES TO WS-MESSAGE
+        STRING "The request body was [" FUNCTION TRIM(HF-SENT-BODY(K))
+               "], not [" FUNCTION TRIM(L-BODY) "]."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM HttpAssertSentBody.

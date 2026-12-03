@@ -9,8 +9,8 @@
 # container on a free local port, and talks to it over HTTP the way
 # a browser would: pages, CSS, errors, registering, logging in and
 # out, a form with its CSRF token, rate limits, maintenance mode,
-# and data that survives a restart. The container and its volume are removed at
-# the end; the image is kept.
+# data that survives a restart, and curl for the HTTP client. The
+# container and its volume are removed at the end; the image is kept.
 # ===============================================================
 set -eu
 
@@ -228,6 +228,19 @@ if [ "${counts:-0}" -ge 2 ]; then
 else
     fail "the counts are files named by hashes in storage/framework/cache"
     show "$(docker exec "$NAME" ls -la storage/framework/cache 2>&1)"
+fi
+
+# The HTTP client runs curl from a CGI request, whose environment is
+# nearly empty (docker/cgi-env.sh): curl must be on the shell's
+# default PATH, and https needs the CA certificates
+code=$(docker exec "$NAME" env -i /bin/sh -c \
+    'curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/' 2>&1 || true)
+if [ "$code" = 200 ] \
+        && docker exec "$NAME" test -s /etc/ssl/certs/ca-certificates.crt; then
+    pass "curl is there for the HTTP client, with CA certificates"
+else
+    fail "curl is there for the HTTP client, with CA certificates"
+    show "$code"
 fi
 
 user=$(docker exec "$NAME" id -un)

@@ -9,6 +9,15 @@
 *>                    with the session cookie, like a browser. PostForm
 *>                    adds the session's _token unless the body has
 *>                    one, as a form rendered with @csrf would.
+*>   GetJson, PostJson, PutJson, PatchJson, DeleteJson
+*>                    $this->getJson() and friends: a JSON body, and
+*>                    Accept: application/json. No CSRF token is added.
+*>   WithToken        $this->withToken($token): Authorization: Bearer
+*>   WithHeader       $this->withHeader('Accept', 'application/json'):
+*>                    Accept, Content-Type, Authorization or
+*>                    X-Requested-With, for the rest of the test
+*>   SanctumActingAs  Sanctum::actingAs($user): make the user a token
+*>                    and send it with the next requests
 *>   FollowRedirect   GET the Location of the last response
 *>   WithCookie       be another browser, holding this cookie
 *>   ResetSession     a fresh browser: forget and delete the session
@@ -25,6 +34,16 @@
 *>                    both are, else as text
 *>   AssertStringContains  $this->assertStringContainsString($needle, $text)
 *>   AssertSessionHasErrors  $response->assertSessionHasErrors('field')
+*>   AssertJsonPath   $response->assertJsonPath('data.name', 'Ada'):
+*>                    numbers, true and false as written; see JsonGet
+*>   AssertJsonType   ...->whereType('data.bio', 'null'): string,
+*>                    number, boolean, null, array or object
+*>   AssertJsonCount  $response->assertJsonCount(3, 'data')
+*>   AssertJsonMissingPath   $response->assertJsonMissingPath('password')
+*>   AssertJsonValidationErrors  ...('email'): a 422's errors name it
+*>   AssertExactJson  the body is exactly this JSON text (unlike
+*>                    Laravel's, key order counts)
+*>   AssertNoContent  $response->assertNoContent(): 204, no body
 *>   CreateUser       User::factory()->create([...]): a user with a
 *>                    hashed password; gives back the id
 *>   ActingAs         $this->actingAs($user): the browser is logged in
@@ -60,7 +79,8 @@ PROCEDURE DIVISION USING L-DESCRIPTION.
     CALL "RateLimiterStore" USING "flush" " " WS-ATTEMPTS WS-RESET-AT
     CALL "Clock" USING "back" WS-SECONDS
     CALL "HttpFakeReset"
-    MOVE SPACES TO TS-IP
+    MOVE SPACES TO TS-IP TS-AUTHORIZATION TS-ACCEPT TS-CONTENT-TYPE
+                   TS-REQUESTED-WITH
     MOVE "Y" TO TS-IN-TEST
     MOVE L-DESCRIPTION TO TS-DESCRIPTION
     MOVE "N" TO TS-TEST-FAILED TS-TEST-SKIPPED
@@ -122,11 +142,9 @@ LINKAGE SECTION.
 COPY "response.cpy".
 01 L-URI                        PIC X ANY LENGTH.
 PROCEDURE DIVISION USING HTTP-RESPONSE L-URI.
-    CALL "MakeRequest" USING HTTP-REQUEST "GET" L-URI " "
-    MOVE TS-COOKIE TO REQ-COOKIES
-    IF TS-IP NOT = SPACES
-        MOVE TS-IP TO REQ-IP
-    END-IF
+    CALL "FillRequest" USING HTTP-REQUEST "GET" L-URI " "
+    CALL "ApplyTestHeaders" USING HTTP-REQUEST
+    CALL "PrepareRequest" USING HTTP-REQUEST
     CALL "Kernel" USING HTTP-REQUEST HTTP-RESPONSE
     CALL "KeepCookies" USING HTTP-RESPONSE
     GOBACK.
@@ -153,11 +171,9 @@ PROCEDURE DIVISION USING HTTP-RESPONSE L-URI L-BODY.
     IF WS-COUNT = 0
         PERFORM ADD-TOKEN
     END-IF
-    CALL "MakeRequest" USING HTTP-REQUEST "POST" L-URI WS-BODY
-    MOVE TS-COOKIE TO REQ-COOKIES
-    IF TS-IP NOT = SPACES
-        MOVE TS-IP TO REQ-IP
-    END-IF
+    CALL "FillRequest" USING HTTP-REQUEST "POST" L-URI WS-BODY
+    CALL "ApplyTestHeaders" USING HTTP-REQUEST
+    CALL "PrepareRequest" USING HTTP-REQUEST
     CALL "Kernel" USING HTTP-REQUEST HTTP-RESPONSE
     CALL "KeepCookies" USING HTTP-RESPONSE
     GOBACK.
@@ -1052,3 +1068,470 @@ PROCEDURE DIVISION USING L-BODY.
     END-IF
     GOBACK.
 END PROGRAM HttpAssertSentBody.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. ApplyTestHeaders.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+LINKAGE SECTION.
+COPY "request.cpy".
+PROCEDURE DIVISION USING HTTP-REQUEST.
+    *> What the "browser" sends with every request: its cookie, its
+    *> address, and the headers the test asked for
+    MOVE TS-COOKIE TO REQ-COOKIES
+    IF TS-IP NOT = SPACES
+        MOVE TS-IP TO REQ-IP
+    END-IF
+    IF TS-AUTHORIZATION NOT = SPACES
+        MOVE TS-AUTHORIZATION TO REQ-AUTHORIZATION
+    END-IF
+    IF TS-ACCEPT NOT = SPACES
+        MOVE TS-ACCEPT TO REQ-ACCEPT
+    END-IF
+    IF TS-CONTENT-TYPE NOT = SPACES
+        MOVE TS-CONTENT-TYPE TO REQ-CONTENT-TYPE
+    END-IF
+    IF TS-REQUESTED-WITH NOT = SPACES
+        MOVE TS-REQUESTED-WITH TO REQ-REQUESTED-WITH
+    END-IF
+    GOBACK.
+END PROGRAM ApplyTestHeaders.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. SendJson.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "request.cpy".
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-METHOD                     PIC X ANY LENGTH.
+01 L-URI                        PIC X ANY LENGTH.
+01 L-BODY                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-METHOD L-URI L-BODY.
+    *> $this->json($method, $uri, $data): Content-Type and Accept are
+    *> application/json unless WithHeader said otherwise
+    CALL "FillRequest" USING HTTP-REQUEST L-METHOD L-URI L-BODY
+    MOVE "application/json" TO REQ-CONTENT-TYPE REQ-ACCEPT
+    CALL "ApplyTestHeaders" USING HTTP-REQUEST
+    CALL "PrepareRequest" USING HTTP-REQUEST
+    CALL "Kernel" USING HTTP-REQUEST HTTP-RESPONSE
+    CALL "KeepCookies" USING HTTP-RESPONSE
+    GOBACK.
+END PROGRAM SendJson.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. GetJson.
+DATA DIVISION.
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-URI                        PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-URI.
+    CALL "SendJson" USING HTTP-RESPONSE "GET" L-URI " "
+    GOBACK.
+END PROGRAM GetJson.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. PostJson.
+DATA DIVISION.
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-URI                        PIC X ANY LENGTH.
+01 L-BODY                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-URI L-BODY.
+    CALL "SendJson" USING HTTP-RESPONSE "POST" L-URI L-BODY
+    GOBACK.
+END PROGRAM PostJson.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. PutJson.
+DATA DIVISION.
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-URI                        PIC X ANY LENGTH.
+01 L-BODY                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-URI L-BODY.
+    CALL "SendJson" USING HTTP-RESPONSE "PUT" L-URI L-BODY
+    GOBACK.
+END PROGRAM PutJson.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. PatchJson.
+DATA DIVISION.
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-URI                        PIC X ANY LENGTH.
+01 L-BODY                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-URI L-BODY.
+    CALL "SendJson" USING HTTP-RESPONSE "PATCH" L-URI L-BODY
+    GOBACK.
+END PROGRAM PatchJson.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. DeleteJson.
+DATA DIVISION.
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-URI                        PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-URI.
+    CALL "SendJson" USING HTTP-RESPONSE "DELETE" L-URI " "
+    GOBACK.
+END PROGRAM DeleteJson.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. WithToken.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+LINKAGE SECTION.
+01 L-TOKEN                      PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-TOKEN.
+    MOVE SPACES TO TS-AUTHORIZATION
+    STRING "Bearer " FUNCTION TRIM(L-TOKEN)
+        DELIMITED BY SIZE INTO TS-AUTHORIZATION
+    END-STRING
+    GOBACK.
+END PROGRAM WithToken.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. WithHeader.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+01 L-NAME                       PIC X ANY LENGTH.
+01 L-VALUE                      PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-NAME L-VALUE.
+    EVALUATE FUNCTION LOWER-CASE(L-NAME)
+        WHEN "accept"
+            MOVE L-VALUE TO TS-ACCEPT
+        WHEN "content-type"
+            MOVE L-VALUE TO TS-CONTENT-TYPE
+        WHEN "authorization"
+            MOVE L-VALUE TO TS-AUTHORIZATION
+        WHEN "x-requested-with"
+            MOVE L-VALUE TO TS-REQUESTED-WITH
+        WHEN OTHER
+            MOVE SPACES TO WS-MESSAGE
+            STRING "WithHeader cannot send [" L-NAME "]."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+            CALL "RecordFailure" USING WS-MESSAGE
+    END-EVALUATE
+    GOBACK.
+END PROGRAM WithHeader.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. SanctumActingAs.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-TOKEN                     PIC X(64).
+LINKAGE SECTION.
+01 L-ID                         PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-ID.
+    *> A real token, not a stand-in: the requests go through the
+    *> same guard as a client's would
+    CALL "CreateToken" USING L-ID "test" WS-TOKEN
+    IF RETURN-CODE NOT = 0
+        CALL "RecordFailure" USING
+            "SanctumActingAs could not create a token."
+        GOBACK
+    END-IF
+    CALL "WithToken" USING WS-TOKEN
+    GOBACK.
+END PROGRAM SanctumActingAs.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. ResponseJson.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-VALID                      PIC X.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-VALID.
+    *> Every JSON assertion starts here: is the body JSON at all?
+    MOVE "N" TO L-VALID
+    IF RES-BODY-LEN = 0
+        CALL "RecordFailure" USING
+            "Expected a JSON body, but the response has no body."
+        GOBACK
+    END-IF
+    CALL "JsonValid" USING RES-BODY(1:RES-BODY-LEN)
+    IF RETURN-CODE NOT = 0
+        CALL "RecordFailure" USING "The response is not valid JSON."
+        GOBACK
+    END-IF
+    MOVE "Y" TO L-VALID
+    GOBACK.
+END PROGRAM ResponseJson.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertJsonPath.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-VALID                     PIC X.
+01 WS-ACTUAL                    PIC X(1024).
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-PATH                       PIC X ANY LENGTH.
+01 L-EXPECTED                   PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-PATH L-EXPECTED.
+    ADD 1 TO TS-ASSERTIONS
+    CALL "ResponseJson" USING HTTP-RESPONSE WS-VALID
+    IF WS-VALID = "N"
+        GOBACK
+    END-IF
+    CALL "JsonGet" USING RES-BODY(1:RES-BODY-LEN) L-PATH WS-ACTUAL
+    IF RETURN-CODE = 1
+        MOVE SPACES TO WS-MESSAGE
+        STRING "The JSON has no [" L-PATH "]."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+        GOBACK
+    END-IF
+    IF WS-ACTUAL NOT = L-EXPECTED
+        MOVE SPACES TO WS-MESSAGE
+        STRING "Expected [" L-PATH "] to be [" FUNCTION TRIM(L-EXPECTED)
+               "] but it is [" FUNCTION TRIM(WS-ACTUAL) "]."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM AssertJsonPath.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertJsonType.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-VALID                     PIC X.
+01 WS-TYPE                      PIC X(7).
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-PATH                       PIC X ANY LENGTH.
+01 L-EXPECTED                   PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-PATH L-EXPECTED.
+    ADD 1 TO TS-ASSERTIONS
+    CALL "ResponseJson" USING HTTP-RESPONSE WS-VALID
+    IF WS-VALID = "N"
+        GOBACK
+    END-IF
+    CALL "JsonType" USING RES-BODY(1:RES-BODY-LEN) L-PATH WS-TYPE
+    IF WS-TYPE NOT = L-EXPECTED
+        MOVE SPACES TO WS-MESSAGE
+        IF WS-TYPE = SPACES
+            STRING "The JSON has no [" L-PATH "]."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        ELSE
+            STRING "Expected [" L-PATH "] to be of type ["
+                   FUNCTION TRIM(L-EXPECTED) "] but it is ["
+                   FUNCTION TRIM(WS-TYPE) "]."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        END-IF
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM AssertJsonType.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertJsonCount.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-VALID                     PIC X.
+01 WS-COUNT                     PIC 9(9).
+01 WS-EXPECTED                  PIC 9(9).
+01 WS-COUNT-EDIT                PIC Z(8)9.
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-COUNT                      PIC X ANY LENGTH.
+01 L-PATH                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-COUNT L-PATH.
+    *> CALL "AssertJsonCount" USING HTTP-RESPONSE "3" "data"
+    ADD 1 TO TS-ASSERTIONS
+    CALL "ResponseJson" USING HTTP-RESPONSE WS-VALID
+    IF WS-VALID = "N"
+        GOBACK
+    END-IF
+    CALL "JsonCount" USING RES-BODY(1:RES-BODY-LEN) L-PATH WS-COUNT
+    IF RETURN-CODE NOT = 0
+        MOVE SPACES TO WS-MESSAGE
+        STRING "The JSON has no array or object at [" L-PATH "]."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+        GOBACK
+    END-IF
+    COMPUTE WS-EXPECTED = FUNCTION NUMVAL(L-COUNT)
+    IF WS-COUNT NOT = WS-EXPECTED
+        MOVE WS-COUNT TO WS-COUNT-EDIT
+        MOVE SPACES TO WS-MESSAGE
+        STRING "Expected [" L-PATH "] to have " FUNCTION TRIM(L-COUNT)
+               " items but it has " FUNCTION TRIM(WS-COUNT-EDIT) "."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM AssertJsonCount.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertJsonMissingPath.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-VALID                     PIC X.
+01 WS-TYPE                      PIC X(7).
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-PATH                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-PATH.
+    ADD 1 TO TS-ASSERTIONS
+    CALL "ResponseJson" USING HTTP-RESPONSE WS-VALID
+    IF WS-VALID = "N"
+        GOBACK
+    END-IF
+    CALL "JsonType" USING RES-BODY(1:RES-BODY-LEN) L-PATH WS-TYPE
+    IF WS-TYPE NOT = SPACES
+        MOVE SPACES TO WS-MESSAGE
+        STRING "Expected the JSON not to have [" L-PATH "]."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM AssertJsonMissingPath.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertJsonValidationErrors.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-VALID                     PIC X.
+01 WS-PATH                      PIC X(64).
+01 WS-COUNT                     PIC 9(9).
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-FIELD                      PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-FIELD.
+    *> {"message": ..., "errors": {"<field>": ["...", ...]}}
+    ADD 1 TO TS-ASSERTIONS
+    CALL "ResponseJson" USING HTTP-RESPONSE WS-VALID
+    IF WS-VALID = "N"
+        GOBACK
+    END-IF
+    MOVE SPACES TO WS-PATH
+    STRING "errors." L-FIELD DELIMITED BY SIZE INTO WS-PATH
+    END-STRING
+    MOVE 0 TO WS-COUNT
+    CALL "JsonCount" USING RES-BODY(1:RES-BODY-LEN) WS-PATH WS-COUNT
+    IF RETURN-CODE NOT = 0 OR WS-COUNT = 0
+        MOVE SPACES TO WS-MESSAGE
+        STRING "Expected a JSON validation error for [" L-FIELD "]."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM AssertJsonValidationErrors.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertExactJson.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-VALID                     PIC X.
+01 WS-LEN                       PIC 9(8) COMP.
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+COPY "response.cpy".
+01 L-JSON                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-RESPONSE L-JSON.
+    ADD 1 TO TS-ASSERTIONS
+    CALL "ResponseJson" USING HTTP-RESPONSE WS-VALID
+    IF WS-VALID = "N"
+        GOBACK
+    END-IF
+    MOVE FUNCTION LENGTH(L-JSON) TO WS-LEN
+    IF RES-BODY-LEN NOT = WS-LEN
+        PERFORM MISMATCH
+        GOBACK
+    END-IF
+    IF RES-BODY(1:RES-BODY-LEN) NOT = L-JSON
+        PERFORM MISMATCH
+    END-IF
+    GOBACK.
+
+MISMATCH.
+    MOVE SPACES TO WS-MESSAGE
+    IF RES-BODY-LEN > 200
+        STRING "Expected the JSON " L-JSON " but got "
+               RES-BODY(1:200) "..."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+    ELSE
+        STRING "Expected the JSON " L-JSON " but got "
+               RES-BODY(1:RES-BODY-LEN)
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+    END-IF
+    CALL "RecordFailure" USING WS-MESSAGE.
+END PROGRAM AssertExactJson.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AssertNoContent.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+01 WS-STATUS-EDIT               PIC ZZ9.
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+COPY "response.cpy".
+PROCEDURE DIVISION USING HTTP-RESPONSE.
+    ADD 1 TO TS-ASSERTIONS
+    IF RES-STATUS NOT = 204
+        MOVE RES-STATUS TO WS-STATUS-EDIT
+        MOVE SPACES TO WS-MESSAGE
+        STRING "Expected status 204 but got "
+               FUNCTION TRIM(WS-STATUS-EDIT) "."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+        GOBACK
+    END-IF
+    IF RES-BODY-LEN NOT = 0
+        CALL "RecordFailure" USING
+            "Expected no content, but the response has a body."
+    END-IF
+    GOBACK.
+END PROGRAM AssertNoContent.

@@ -7,6 +7,9 @@
 *> Called with a MODEL-CALL (see framework/copybooks/model.cpy):
 *>   find, where, exists, create, update, delete, first/next/close,
 *>   migrate, fresh, and get (one column of a row, for Auth.cbl)
+*> Deleting a user deletes their API tokens too: ids are reused
+*> here (the highest plus one), so a token left behind could one day
+*> log in as a different user who was given the same id.
 *> ===============================================================
 IDENTIFICATION DIVISION.
 PROGRAM-ID. User.
@@ -37,6 +40,9 @@ COPY "user.cpy" REPLACING LEADING ==USER-== BY ==NEW-USER-==.
 01 WS-ID-LEN                    PIC 9(4) COMP.
 01 WS-VALUE-LEN                 PIC 9(4) COMP.
 01 WS-FILE-INFO                 PIC X(16).
+*> For $user->tokens()->delete()
+COPY "model.cpy" REPLACING ==MODEL-CALL== BY ==TOKENS-CALL==
+                           LEADING ==MC-== BY ==TC-==.
 LINKAGE SECTION.
 COPY "model.cpy".
 PROCEDURE DIVISION USING MODEL-CALL.
@@ -248,6 +254,17 @@ DELETE-RECORD.
     *> $user->delete(): MC-FOUND says whether there was one to delete
     PERFORM FIND-BY-ID
     IF MC-ERROR NOT = SPACES OR NOT MC-WAS-FOUND
+        EXIT PARAGRAPH
+    END-IF
+    *> Their tokens first: if those cannot go, neither does the user
+    INITIALIZE TOKENS-CALL
+    MOVE "deleteWhere" TO TC-OP
+    MOVE "tokenable_id" TO TC-FIELD
+    MOVE MC-ID TO TC-VALUE
+    CALL "PersonalAccessToken" USING TOKENS-CALL
+    IF TC-ERROR NOT = SPACES
+        MOVE "N" TO MC-FOUND
+        MOVE TC-ERROR TO MC-ERROR
         EXIT PARAGRAPH
     END-IF
     DELETE USERS-TABLE RECORD

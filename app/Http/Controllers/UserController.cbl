@@ -116,8 +116,9 @@ STORE-ACTION.
     MOVE "required|email|max:80|unique:users,email" TO WS-EMAIL-RULES
     PERFORM VALIDATE-USER
     IF VAL-ERROR-COUNT > 0
-        *> Errors and old input are in the session: back to the form
-        CALL "RedirectBack" USING HTTP-RESPONSE
+        *> Back to the form, errors and old input in the session
+        CALL "FailedValidation" USING HTTP-REQUEST VALIDATION
+            HTTP-RESPONSE
         EXIT PARAGRAPH
     END-IF
 
@@ -171,7 +172,8 @@ UPDATE-ACTION.
     END-STRING
     PERFORM VALIDATE-USER
     IF VAL-ERROR-COUNT > 0
-        CALL "RedirectBack" USING HTTP-RESPONSE
+        CALL "FailedValidation" USING HTTP-REQUEST VALIDATION
+            HTTP-RESPONSE
         EXIT PARAGRAPH
     END-IF
 

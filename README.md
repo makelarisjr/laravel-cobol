@@ -4,9 +4,10 @@ Laravel, ported to COBOL (GnuCOBOL 3.2).
 
 It has routing, middleware, controllers, Blade templates, sessions, CSRF
 protection, forms with validation and old input, authentication with Argon2id
-password hashing, rate limiting, an HTTP client for calling other APIs, a model
-stored in an indexed file, an `artisan` command line and Pest-style tests. The home page is Laravel 13's welcome page, rendered by
-COBOL.
+password hashing, JSON APIs with Sanctum's API tokens, rate limiting, an HTTP
+client for calling other APIs, models stored in indexed files, an `artisan`
+command line and Pest-style tests. The home page is Laravel 13's welcome page,
+rendered by COBOL.
 
 ## Quick start
 
@@ -14,9 +15,9 @@ COBOL.
 brew install gnucobol libsodium   # Ubuntu 26.04, Debian 13: apt install gnucobol3 libsodium-dev
 cp .env.example .env              # optional: every setting has a default
 make                              # builds public/index.cgi, ./artisan, build/run-tests
-./artisan migrate                 # creates storage/database/users.dat
+./artisan migrate                 # creates the tables in storage/database
 ./artisan serve                   # http://127.0.0.1:8000 (needs python3); register at /register
-./artisan test                    # 99 feature tests
+./artisan test                    # 163 feature tests
 sh tests/http.sh                  # 11 more, over real HTTP (needs curl and python3)
 ```
 
@@ -24,9 +25,10 @@ It needs GnuCOBOL 3.2 built with indexed-file support (Homebrew's and Debian's
 are) and libsodium, which hashes passwords. Ubuntu 24.04 only packages GnuCOBOL
 3.1.2. CI runs the tests on Linux.
 
-If you built an earlier version, run `./artisan migrate:fresh` once: the users
-table has gained columns (most recently `password`), and an old file is refused
-with a message saying so.
+If you built an earlier version, run `./artisan migrate` to add the newest
+table, `personal_access_tokens`. A users table from before it had a `password`
+column needs `./artisan migrate:fresh`; an old file is refused with a message
+saying so.
 
 ## Docker
 
@@ -45,14 +47,14 @@ any missing table when it starts.
   maintenance flag): keep it on a volume. A bind-mounted directory must be writable by `www-data`
   (uid 33).
 - **Settings** come from `docker run -e`: `APP_NAME`, `SESSION_LIFETIME`, and
-  any other `APP_*`, `DB_*`, `SESSION_*`, `ARGON_*` or `CACHE_*` variable
-  reaches the app.
+  any other `APP_*`, `DB_*`, `SESSION_*`, `ARGON_*`, `CACHE_*` or `SANCTUM_*`
+  variable reaches the app.
 - **Artisan** works inside the container: `docker exec <container> ./artisan down`.
 
 `sh tests/docker.sh` builds the image, starts a container and checks it over
 HTTP: pages, CSS, registering, logging in and out, a form and its CSRF token,
-rate limits, maintenance mode, and a login and data that survive a restart. CI runs it on
-every push.
+rate limits, an API token and requests that carry it, maintenance mode, and a
+login, a token and data that survive a restart. CI runs it on every push.
 
 ## How a request flows
 
@@ -62,16 +64,18 @@ web server ──CGI──▶ public/index.cgi              (FrontController)
                                                   _method=PUT on a POST → PUT
                       Kernel
                         global middleware         bootstrap/middleware.txt, outermost first
-                        Router                    routes/web.txt → "UserController@update"
-                        [web] middleware          StartSession, VerifyCsrfToken
-                        route middleware          auth, guest, throttle:6,1: the route's own
+                        Router                    routes/web.txt, routes/api.txt → "UserController@update"
+                        [web] or [api] middleware StartSession, VerifyCsrfToken; for /api, none
+                        route middleware          auth, auth:sanctum, guest, throttle:6,1
                         CALL "UserController"     the name is data, resolved at run time
+                        JsonFinish                a JSON body must be whole, or it is a 500
                         middleware "after"        innermost first; the session is saved
                       SendResponse                HTTP-RESPONSE → stdout
 ```
 
 As in Laravel, routing comes before the `web` group: an unknown URL is a 404
-even without a CSRF token, and a 404 or 405 doesn't start a session.
+even without a CSRF token, and a 404 or 405 doesn't start a session. Errors are
+pages for a browser and JSON for an API client (see [JSON APIs](#json-apis)).
 
 The app speaks CGI, the way PHP itself started out. `./artisan serve` runs a small
 Python bridge (`bootstrap/serve.py`) for local use. In production, put
@@ -85,15 +89,18 @@ Laravel's `public/index.php` finds the app in `__DIR__.'/../'`.
 | Laravel                              | Here                                                   |
 |--------------------------------------|--------------------------------------------------------|
 | `routes/web.php`, `routes/auth.php`  | `routes/web.txt`                                       |
+| `routes/api.php`                     | `routes/api.txt` (every URI under `/api`)              |
 | `app/Http/Controllers/*.php`         | `app/Http/Controllers/*.cbl`, one program per controller |
 | Breeze's `app/Http/Controllers/Auth` | `app/Http/Controllers/Auth/*.cbl`                      |
-| `app/Http/Middleware`, `bootstrap/app.php` | `app/Http/Middleware/*.cbl`, `bootstrap/middleware.txt` (`[web]` starts the web group, `[aliases]` names route middleware) |
+| `app/Http/Middleware`, `bootstrap/app.php` | `app/Http/Middleware/*.cbl`, `bootstrap/middleware.txt` (`[web]` and `[api]` start the groups, `[aliases]` names route middleware) |
 | `config/hashing.php`                 | `ARGON_MEMORY`, `ARGON_TIME` in `.env`                 |
 | `app/Models/User.php` + migration    | `app/Models/User.cbl` + `user.cpy` (the record layout is the schema) |
 | `database/migrations/*.php`          | `database/migrations.txt`, one line per table, in order |
 | `resources/views/*.blade.php`        | `resources/views/*.blade.html`                         |
 | `storage/framework/sessions`         | `storage/framework/sessions` (the file driver)         |
 | `config/cache.php`, `storage/framework/cache` | `CACHE_STORE`, `CACHE_PATH` in `.env`; `storage/framework/cache` (the file store) |
+| `response()->json()`, `$request->json()` | `framework/JsonResponse.cbl`, `framework/Json.cbl`  |
+| Laravel Sanctum, `config/sanctum.php` | `framework/Sanctum.cbl`, `framework/PersonalAccessToken.cbl`; `SANCTUM_EXPIRATION` in `.env` |
 | `Http::` (the HTTP client)           | `framework/HttpClient.cbl`, `framework/copybooks/httpclient.cpy` |
 | `vendor/laravel/framework`           | `framework/`                                           |
 | `.env`, `env()`                      | `.env`, `CALL "Env"`                                   |
@@ -180,8 +187,8 @@ STORE-ACTION.
     ...
     CALL "ValidateRequest" USING HTTP-REQUEST VALIDATION
     IF VAL-ERROR-COUNT > 0
-        *> the errors and old input are flashed to the session
-        CALL "RedirectBack" USING HTTP-RESPONSE
+        *> back to the form, the errors and old input flashed to the session
+        CALL "FailedValidation" USING HTTP-REQUEST VALIDATION HTTP-RESPONSE
         EXIT PARAGRAPH
     END-IF
     ...create the user...
@@ -231,6 +238,9 @@ In a controller:
     CALL "AuthAttempt" USING WS-EMAIL WS-PASSWORD   *> Auth::attempt([...])
     IF RETURN-CODE = 0
         CALL "RedirectIntended" USING HTTP-RESPONSE "/dashboard"
+    ELSE                                            *> throw ValidationException::withMessages
+        CALL "ValidationException" USING HTTP-REQUEST HTTP-RESPONSE
+            "email" "These credentials do not match our records."
     ...
     CALL "AuthId" USING WS-ID                       *> auth()->id()
     CALL "AuthUser" USING "name" WS-NAME            *> auth()->user()->name
@@ -313,6 +323,141 @@ ends up in a file name. `CACHE_STORE=array` keeps them in memory instead, for
 the life of the process, which is what the tests use. Tests move the clock with
 `FreezeTime` and `Travel`, like `$this->travel(61)->seconds()`.
 
+## JSON APIs
+
+`routes/api.txt` is `routes/api.php`. Its URIs are under `/api`, and its routes
+get the `api` middleware group instead of `web`: no session, no cookies and so
+no CSRF token. Clients log in with an API token instead:
+
+```
+POST    /tokens             ApiTokenController@store                throttle:6,1
+GET     /user               ApiUserController@me                    auth:sanctum
+GET     /users              ApiUserController@index                 auth:sanctum
+PATCH   /users/{id}         ApiUserController@update                auth:sanctum
+```
+
+The example app has a token endpoint and the users as a JSON resource
+(`Route::apiResource`), next to the users pages:
+
+```sh
+$ curl -X POST localhost:8000/api/tokens -H 'Content-Type: application/json' \
+    -d '{"email":"ada@example.com","password":"correct horse","device_name":"cli"}'
+{"token":"1|d82c954e2aa4ca5d5b14ff657f36947ce0ad0253"}
+
+$ curl localhost:8000/api/users/2 -H 'Authorization: Bearer 1|d82c954e2a...'
+{"data":{"id":2,"name":"Grace Hopper","email":"grace@example.com","role":"admin",
+"newsletter":true,"bio":null,"created_at":"2026-12-03 20:56:48","updated_at":...}}
+```
+
+### Requests
+
+A body sent as `application/json` (or any `+json` type) is the request's input,
+as a form's fields are: `RequestInput` reads a member, `RequestHas` asks
+whether it was sent at all, and validation checks it. `true` and `false` arrive
+as a checkbox's `"1"` and `"0"`, `null` as an empty value that is still there,
+and a nested array or object as its JSON text, for `JsonGet` and `JsonCount`.
+A body that isn't a JSON object gives no input, as `json_decode()` gives
+Laravel nothing.
+
+The rules know the JSON types: `string` refuses `36`, `boolean` takes `true`,
+`false`, `0` and `1`, and `array` wants an array or an object. `min` and `max`
+count an array's items, or compare the number itself under `integer` or
+`numeric`, and `sometimes` skips a field that wasn't sent, which is what a
+PATCH needs:
+
+```cobol
+    CALL "Rule" USING VALIDATION "name" "sometimes|required|string|max:40"
+    CALL "Rule" USING VALIDATION "age" "sometimes|integer|min:0|max:150"
+    CALL "Rule" USING VALIDATION "tags" "array|max:5"
+```
+
+### Responses
+
+COBOL has no arrays to hand over whole, so a response is written a value at a
+time. Commas and escaping take care of themselves:
+
+```cobol
+    CALL "JsonResponse" USING HTTP-RESPONSE "201"       *> response()->json([...], 201)
+    CALL "JsonObject" USING HTTP-RESPONSE " "
+    CALL "JsonObject" USING HTTP-RESPONSE "data"
+    CALL "JsonNumber" USING HTTP-RESPONSE "id" USER-ID  *> 000000007 is 7
+    CALL "JsonString" USING HTTP-RESPONSE "name" USER-NAME
+    CALL "JsonBoolean" USING HTTP-RESPONSE "newsletter" USER-NEWSLETTER
+    CALL "JsonNull" USING HTTP-RESPONSE "bio"
+    CALL "JsonEnd" USING HTTP-RESPONSE
+    CALL "JsonEnd" USING HTTP-RESPONSE
+```
+
+gives `{"data":{"id":7,"name":"Ada","newsletter":true,"bio":null}}`. Strings
+come out as PHP's `json_encode()` writes them, `\/` and `\u00e9` included, so
+the bytes match what Laravel would send. `JsonArray` opens a list, and
+`NoContent` answers 204. A body left half-written (an object never closed, a
+value without a key, `"12abc"` as a number) is never sent: the request answers
+500 saying what went wrong.
+
+### Errors
+
+A request to `/api/...`, or one that asks for JSON (`Accept: application/json`,
+or `X-Requested-With: XMLHttpRequest` from a script that takes anything back),
+gets its errors as JSON, with Laravel's messages:
+`{"message":"Unauthenticated."}` (401), `"The route api/nope could not be
+found."` (404), `"The POST method is not supported for route api/user.
+Supported methods: GET, HEAD."` (405, with an `Allow` header), `"CSRF token
+mismatch."` (419), `"Too Many Attempts."` (429).
+
+`FailedValidation` is what Laravel does with a `ValidationException`. A form
+goes back to the page with its errors flashed; an API client gets a 422:
+
+```json
+{"message":"The name field must be a string. (and 2 more errors)",
+ "errors":{"name":["The name field must be a string."],
+           "email":["The email has already been taken."],
+           "role":["The selected role is invalid."]}}
+```
+
+So one controller serves both, and the login form answers a script with JSON.
+`ValidationException` reports a single error the controller found itself, like
+a wrong password.
+
+### API tokens
+
+Sanctum's personal access tokens. `CreateToken` makes one for a user and gives
+back `"<id>|<secret>"`, which the client sees once and then sends as
+`Authorization: Bearer ...`. Only the secret's SHA-256 is stored, in the
+`personal_access_tokens` table, so a copy of the database holds no working
+tokens. The `auth:sanctum` middleware finds the token by its id and compares
+the hashes in constant time (libsodium's `crypto_hash_sha256` and
+`sodium_memcmp`, called from COBOL as the password hashing is). The request is
+then logged in as the token's user for `AuthId` and `AuthUser`, and the token's
+`last_used_at` is updated.
+
+```cobol
+    CALL "AuthValidate" USING WS-EMAIL WS-PASSWORD WS-ID   *> Auth::validate(): logs nobody in
+    CALL "CreateToken" USING WS-ID WS-DEVICE-NAME WS-TOKEN  *> $user->createToken($name)
+    ...
+    CALL "AuthCurrentToken" USING WS-TOKEN-ID               *> $request->user()->currentAccessToken()
+```
+
+`SANCTUM_EXPIRATION` makes tokens stop working that many minutes after they
+were made; unset, they last until deleted. `DELETE /api/tokens/current` deletes
+the token it came with. Deleting a user deletes their tokens: ids are reused
+here, and a token left behind could log in as the next user given that id. The
+token endpoint shares the login page's limit of five tries a minute per email
+and address. A token doesn't open the web pages and a session cookie doesn't
+open the API.
+
+Tests send JSON the way Laravel's do:
+
+```cobol
+    CALL "SanctumActingAs" USING WS-ID           *> Sanctum::actingAs($user)
+    CALL "PostJson" USING HTTP-RESPONSE "/api/users"
+        '{"name":"Grace Hopper","email":"grace@example.com","role":"admin"}'
+    CALL "AssertStatus" USING HTTP-RESPONSE "201"
+    CALL "AssertJsonPath" USING HTTP-RESPONSE "data.name" "Grace Hopper"
+    CALL "AssertJsonType" USING HTTP-RESPONSE "data.bio" "null"
+    CALL "AssertJsonMissingPath" USING HTTP-RESPONSE "data.password"
+```
+
 ## HTTP client
 
 The `Http` facade, for calling other services' APIs over http and https. A
@@ -386,20 +531,27 @@ through curl; under a plain `./artisan test` that suite is skipped.
 
 ## What was ported
 
-- **Routing**: `{id}` parameters, first match wins, 404, and 405 when the path exists
-  for another method. `route:list` prints the table the way Laravel does, and
-  `route:list -v` adds each route's middleware.
-- **Middleware**: global middleware runs in onion order, then the `web` group for
-  matched routes, then the route's own middleware, by alias, with parameters
-  after a colon (`throttle:6,1`). Each middleware is
+- **Routing**: `{id}` parameters, first match wins, 404, and 405 (with an
+  `Allow` header) when the path exists for another method. `routes/api.txt`
+  under `/api`. `route:list` prints the table the way Laravel does, and
+  `route:list -v` adds each route's group and middleware.
+- **Middleware**: global middleware runs in onion order, then the `web` or `api`
+  group for matched routes, then the route's own middleware, by alias, with
+  parameters after a colon (`throttle:6,1`, `auth:sanctum`). Each middleware is
   called twice, once per phase, instead of receiving a `$next` closure. A
   "before" phase can answer early, and the middleware outside it still runs on
   the way out.
 - **Authentication**: registration, login and logout as in Breeze, the `auth`
-  and `guest` middleware, `Auth::attempt`, `Auth::login`, `Auth::logout`,
-  `auth()->check()`, `auth()->id()`, `auth()->user()`, and
+  and `guest` middleware, `Auth::attempt`, `Auth::validate`, `Auth::login`,
+  `Auth::logout`, `auth()->check()`, `auth()->id()`, `auth()->user()`, and
   `redirect()->intended()`, and Breeze's login throttling. Passwords are hashed
   with Argon2id (libsodium), in PHP's format.
+- **JSON APIs**: `routes/api.php` and the `api` group; JSON request bodies as
+  input; `response()->json()`, `response()->noContent()`; JSON errors when
+  `$request->expectsJson()` or the URL is under `/api`, with Laravel's
+  messages; `wantsJson`, `expectsJson`, `bearerToken`; Sanctum's
+  `createToken`, the `auth:sanctum` guard, `currentAccessToken()`,
+  `last_used_at` and token expiration.
 - **Rate limiting**: the `throttle` middleware (`max,minutes,prefix` and
   `guests|users`), its headers and 429 response, and the `RateLimiter` facade:
   `hit`, `tooManyAttempts`, `attempts`, `remaining`, `availableIn`, `clear`.
@@ -419,12 +571,12 @@ through curl; under a plain `./artisan test` that suite is skipped.
   `SessionPut`, `SessionForget`, `SessionRegenerate`, `SessionInvalidate` and
   `SessionRegenerateToken` in controllers.
 - **Flash data**: `SessionFlash` values survive exactly one more request.
-  Validation flashes the errors and old input; `RedirectBack` uses the last
-  page visited (`_previous.url`), and only ever a local path.
+  A failed validation flashes the errors and old input; `RedirectBack` uses the
+  last page visited (`_previous.url`), and only ever a local path.
 - **CSRF**: `VerifyCsrfToken` checks every request but GET, HEAD and OPTIONS
   against the session's token, from the `_token` field or an `X-CSRF-TOKEN`
   header, comparing in constant time. A missing or wrong token gets 419 Page
-  Expired.
+  Expired (or, in JSON, "CSRF token mismatch.").
 - **Method spoofing**: `_method=PUT`, `PATCH` or `DELETE` on a POST.
 - **Templates**: `{{ }}` (HTML-escaped), `{!! !!}`, `{{-- comments --}}`, `@@`,
   `@extends`, `@section`, `@yield`, `@include`, `@if/@else/@endif`,
@@ -435,11 +587,12 @@ through curl; under a plain `./artisan test` that suite is skipped.
   comparisons with `==`, `!=`, `===`, `!==` and `!`. An `@` inside an email
   address is left alone. Each row of a list is rendered from a partial, since
   there are no closures for `@foreach`.
-- **Validation**: `required`, `nullable`, `string`, `email`, `min`, `max`,
-  `numeric`, `boolean`, `in:a,b,c`, `unique:table,column[,ignore_id]`,
-  `confirmed`, `lowercase`. Laravel's messages. Old input never includes
-  `_token`, `_method` or password fields. `WithErrors` flashes an error the
-  controller found itself, such as a wrong password.
+- **Validation**: `required`, `sometimes`, `nullable`, `string`, `integer`,
+  `numeric`, `boolean`, `array`, `email`, `min`, `max`, `in:a,b,c`,
+  `unique:table,column[,ignore_id]`, `confirmed`, `lowercase`, aware of JSON
+  types. Laravel's messages. A failed validation redirects back or answers 422,
+  and `ValidationException::withMessages` is `ValidationException`. Old input
+  never includes `_token`, `_method` or password fields.
 - **Models**: `find`, `where`, `exists`, `create`, `update`, `delete`, cursors.
   Email is a unique alternate key of the indexed file, so the file itself refuses
   duplicates, on create and on update.
@@ -449,7 +602,11 @@ through curl; under a plain `./artisan test` that suite is skipped.
 - **Testing**: in-process `Get`/`PostForm` calls through the Kernel with a cookie
   jar, the CSRF token added to form posts automatically, `FollowRedirect`,
   `AssertRedirect`, `AssertSessionHasErrors`, `AssertSessionMissing`, header
-  assertions, `AssertEquals`, `AssertStringContains`, `CreateUser`, `ActingAs`,
+  assertions, `GetJson`, `PostJson`, `PutJson`, `PatchJson`, `DeleteJson`,
+  `WithToken`, `WithHeader`, `SanctumActingAs`, `AssertJsonPath`,
+  `AssertJsonType`, `AssertJsonCount`, `AssertJsonMissingPath`,
+  `AssertJsonValidationErrors`, `AssertExactJson`, `AssertNoContent`,
+  `AssertEquals`, `AssertStringContains`, `CreateUser`, `ActingAs`,
   `AssertAuthenticated`, `AssertGuest`, `FromIp`, `FreezeTime`, `Travel`,
   `TravelBack`, `HttpAssertSent` (with `HttpAssertSentHeader` and
   `HttpAssertSentBody`), `HttpAssertNotSent`, `HttpAssertSentCount`,
@@ -467,12 +624,16 @@ drops the rest. The framework guards against that wherever user input arrives:
 - Form values that overflow their buffer are flagged, and validation rejects them.
   They are never accepted in truncated form.
 - A request body or query string larger than its buffer, or with more than 32
-  fields, gets a 413 response. A cookie header that is too long gets a 431.
+  fields (or JSON members), gets a 413 response. A cookie header that is too
+  long gets a 431, and so does an `Authorization` header over 512 characters.
+- `max:120` compares `1e400` or a 40-digit number as the huge number it is,
+  not as whatever fits in a COBOL field.
 - `/users/1000000001` returns 404 rather than being cut to 9 digits and loading
   user 1.
 - A session that would outgrow its table, or a value too long to store, gives a
   500 error instead of losing data.
-- Templates that outgrow the response buffer give a 500 error instead of half a page.
+- Templates that outgrow the response buffer give a 500 error instead of half a
+  page, and so does a JSON response, or one left unfinished.
 - A model whose row would not fit in the 1 KB model buffer reports an error
   instead of cutting the end off every row.
 - Line breaks are stripped from header values, so a header can't forge more headers.
@@ -490,7 +651,12 @@ of cookies, templates up to 128 KB, 4,096 lines and 8,192 characters per line,
 and a 31-character limit on program names (which is why the maintenance
 middleware uses Laravel's older name, `CheckForMaintenanceMode`). The user list
 shows about 70 rows; past that it stops at a whole row and says it is
-incomplete.
+incomplete. `GET /api/users` stops the same way when its response is nearly
+64 KB, a few hundred users, and says so with `"meta":{"truncated":true}`.
+
+A JSON request body holds up to 32 members of up to 256 characters each, a
+nested array or object counting as its JSON text. A JSON response nests up to
+32 levels.
 
 The HTTP client sends up to 16 headers and 32 data values of up to 1 KB each,
 in a URL of up to 2 KB or a body of up to 64 KB. It reads up to 48 response

@@ -46,7 +46,8 @@ STORE-ACTION.
     CALL "Rule" USING VALIDATION "password" "required|string"
     CALL "ValidateRequest" USING HTTP-REQUEST VALIDATION
     IF VAL-ERROR-COUNT > 0
-        CALL "RedirectBack" USING HTTP-RESPONSE
+        CALL "FailedValidation" USING HTTP-REQUEST VALIDATION
+            HTTP-RESPONSE
         EXIT PARAGRAPH
     END-IF
 
@@ -74,9 +75,8 @@ STORE-ACTION.
             END-IF
             *> One message for a wrong email and a wrong password, so
             *> the form does not say which emails have accounts
-            CALL "WithErrors" USING HTTP-REQUEST "email"
-                "These credentials do not match our records."
-            CALL "RedirectBack" USING HTTP-RESPONSE
+            CALL "ValidationException" USING HTTP-REQUEST HTTP-RESPONSE
+                "email" "These credentials do not match our records."
         WHEN OTHER
             CALL "Abort" USING HTTP-RESPONSE "500"
                 "Could not check the credentials. Run ./artisan migrate?"
@@ -101,8 +101,8 @@ ENSURE-IS-NOT-RATE-LIMITED.
                FUNCTION TRIM(WS-SECONDS-TEXT) " seconds."
             DELIMITED BY SIZE INTO WS-MESSAGE
         END-STRING
-        CALL "WithErrors" USING HTTP-REQUEST "email" WS-MESSAGE
-        CALL "RedirectBack" USING HTTP-RESPONSE
+        CALL "ValidationException" USING HTTP-REQUEST HTTP-RESPONSE
+            "email" WS-MESSAGE
     END-IF.
 
 *> POST /logout

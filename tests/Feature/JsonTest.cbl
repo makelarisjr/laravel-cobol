@@ -1,6 +1,7 @@
 *> ===============================================================
-*> JsonTest: JsonGet and JsonCount (framework/Json.cbl), which the
-*> HTTP client reads JSON responses with.
+*> JsonTest: reading JSON (framework/Json.cbl): JsonGet, JsonCount,
+*> JsonType, JsonMember and JsonValid. The HTTP client reads JSON
+*> responses with them, and requests read JSON bodies.
 *> ===============================================================
 IDENTIFICATION DIVISION.
 PROGRAM-ID. JsonTest.
@@ -12,6 +13,10 @@ COPY "testing.cpy".
 01 WS-SHORT                     PIC X(4).
 01 WS-COUNT                     PIC 9(9).
 01 WS-RC                        PIC -(9)9.
+01 WS-TYPE                      PIC X(7).
+01 WS-KEY                       PIC X(32).
+01 WS-INDEX                     PIC 9(9).
+01 WS-DEEP                      PIC X(1100).
 PROCEDURE DIVISION.
     MOVE '{"name": "Ada", "age": 36, "admin": true, "spouse": null, '
       & '"ratio": -1.5e3}' TO WS-JSON
@@ -119,5 +124,188 @@ PROCEDURE DIVISION.
     CALL "JsonGet" USING " " "name" WS-VALUE
     MOVE RETURN-CODE TO WS-RC
     CALL "AssertEquals" USING "1" WS-RC
+
+    CALL "It" USING "names the type of each value"
+    MOVE '{"s": "x", "n": -2.5, "t": true, "f": false, "z": null, '
+      & '"a": [1], "o": {"k": 1}}' TO WS-JSON
+    CALL "JsonType" USING WS-JSON "s" WS-TYPE
+    CALL "AssertEquals" USING "string" WS-TYPE
+    CALL "JsonType" USING WS-JSON "n" WS-TYPE
+    CALL "AssertEquals" USING "number" WS-TYPE
+    CALL "JsonType" USING WS-JSON "t" WS-TYPE
+    CALL "AssertEquals" USING "boolean" WS-TYPE
+    CALL "JsonType" USING WS-JSON "f" WS-TYPE
+    CALL "AssertEquals" USING "boolean" WS-TYPE
+    CALL "JsonType" USING WS-JSON "z" WS-TYPE
+    CALL "AssertEquals" USING "null" WS-TYPE
+    CALL "JsonType" USING WS-JSON "a" WS-TYPE
+    CALL "AssertEquals" USING "array" WS-TYPE
+    CALL "JsonType" USING WS-JSON "o" WS-TYPE
+    CALL "AssertEquals" USING "object" WS-TYPE
+    CALL "JsonType" USING WS-JSON " " WS-TYPE
+    CALL "AssertEquals" USING "object" WS-TYPE
+    CALL "JsonType" USING WS-JSON "o.missing" WS-TYPE
+    MOVE RETURN-CODE TO WS-RC
+    CALL "AssertEquals" USING "1" WS-RC
+    CALL "AssertEquals" USING " " WS-TYPE
+
+    CALL "It" USING "walks an object's members in order"
+    MOVE '{"x": 1, "y": "two", "z": [3]}' TO WS-JSON
+    MOVE 2 TO WS-INDEX
+    CALL "JsonMember" USING WS-JSON " " WS-INDEX WS-KEY WS-VALUE WS-TYPE
+    MOVE RETURN-CODE TO WS-RC
+    CALL "AssertEquals" USING "0" WS-RC
+    CALL "AssertEquals" USING "y" WS-KEY
+    CALL "AssertEquals" USING "two" WS-VALUE
+    CALL "AssertEquals" USING "string" WS-TYPE
+    MOVE 3 TO WS-INDEX
+    CALL "JsonMember" USING WS-JSON " " WS-INDEX WS-KEY WS-VALUE WS-TYPE
+    CALL "AssertEquals" USING "z" WS-KEY
+    CALL "AssertEquals" USING "[3]" WS-VALUE
+    CALL "AssertEquals" USING "array" WS-TYPE
+    MOVE 4 TO WS-INDEX
+    CALL "JsonMember" USING WS-JSON " " WS-INDEX WS-KEY WS-VALUE WS-TYPE
+    MOVE RETURN-CODE TO WS-RC
+    CALL "AssertEquals" USING "1" WS-RC
+    *> Only objects have members
+    MOVE 1 TO WS-INDEX
+    CALL "JsonMember" USING '[1, 2]' " " WS-INDEX WS-KEY WS-VALUE WS-TYPE
+    MOVE RETURN-CODE TO WS-RC
+    CALL "AssertEquals" USING "1" WS-RC
+    *> A name too long for the field is cut, and says so
+    MOVE 1 TO WS-INDEX
+    CALL "JsonMember" USING '{"a_rather_long_name_for_a_member_here": 1}'
+        " " WS-INDEX WS-KEY WS-VALUE WS-TYPE
+    MOVE RETURN-CODE TO WS-RC
+    CALL "AssertEquals" USING "2" WS-RC
+
+    CALL "It" USING "accepts JSON that json_decode() accepts"
+    PERFORM ASSERT-VALID-JSON-CASES
+
+    CALL "It" USING "refuses JSON that json_decode() refuses"
+    PERFORM ASSERT-INVALID-JSON-CASES
+
+    CALL "It" USING "refuses JSON nested more than 512 deep"
+    MOVE ALL "[" TO WS-DEEP(1:512)
+    MOVE ALL "]" TO WS-DEEP(513:512)
+    CALL "JsonValid" USING WS-DEEP
+    MOVE RETURN-CODE TO WS-RC
+    CALL "AssertEquals" USING "0" WS-RC
+    MOVE SPACES TO WS-DEEP
+    MOVE ALL "[" TO WS-DEEP(1:513)
+    MOVE ALL "]" TO WS-DEEP(514:513)
+    CALL "JsonValid" USING WS-DEEP
+    MOVE RETURN-CODE TO WS-RC
+    CALL "AssertEquals" USING "1" WS-RC
     GOBACK.
+
+ASSERT-VALID-JSON-CASES.
+    MOVE '{}' TO WS-JSON
+    PERFORM EXPECT-VALID
+    MOVE '[]' TO WS-JSON
+    PERFORM EXPECT-VALID
+    MOVE '"x"' TO WS-JSON
+    PERFORM EXPECT-VALID
+    MOVE '0' TO WS-JSON
+    PERFORM EXPECT-VALID
+    MOVE '-0.5e+10' TO WS-JSON
+    PERFORM EXPECT-VALID
+    MOVE '1E-2' TO WS-JSON
+    PERFORM EXPECT-VALID
+    MOVE 'true' TO WS-JSON
+    PERFORM EXPECT-VALID
+    MOVE 'null' TO WS-JSON
+    PERFORM EXPECT-VALID
+    MOVE '  { "a" : [ 1, { "b" : null } ], "c": "d" }  ' TO WS-JSON
+    PERFORM EXPECT-VALID
+    MOVE '"\" \n \uD83D\uDE00 \u00e9 \\ \/"' TO WS-JSON
+    PERFORM EXPECT-VALID
+    *> Raw UTF-8: an e with an acute accent, and an emoji
+    MOVE '"' & X"C3A9" & X"F09F9880" & '"' TO WS-JSON
+    PERFORM EXPECT-VALID
+    *> Tabs and newlines between values are whitespace
+    MOVE '[1,' & X"090A0D" & '2]' TO WS-JSON
+    PERFORM EXPECT-VALID.
+
+ASSERT-INVALID-JSON-CASES.
+    MOVE ' ' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '{' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '{"a": 1,}' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '[1,]' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '[1 2]' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '{"a" 1}' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '{a: 1}' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE "{'a': 1}" TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '{} {}' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '01' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '1.' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '.5' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '+1' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '1e' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE 'NaN' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE 'tru' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '"abc' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '"\x"' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '"\u12"' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    *> Half a surrogate pair, either half
+    MOVE '"\uD83D"' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '"\uDE00"' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '"\uD83Dx"' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    *> A control character inside a string
+    MOVE '"a' & X"01" & 'b"' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '"a' & X"0A" & 'b"' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    *> Bad UTF-8: a lone lead byte, an overlong "/", a surrogate
+    MOVE '"' & X"C3" & '"' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '"' & X"C0AF" & '"' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '"' & X"EDA080" & '"' TO WS-JSON
+    PERFORM EXPECT-INVALID
+    MOVE '"' & X"F4908080" & '"' TO WS-JSON
+    PERFORM EXPECT-INVALID.
+
+EXPECT-VALID.
+    CALL "JsonValid" USING WS-JSON
+    IF RETURN-CODE NOT = 0
+        PERFORM REPORT-CASE
+    END-IF
+    ADD 1 TO TS-ASSERTIONS.
+
+EXPECT-INVALID.
+    CALL "JsonValid" USING WS-JSON
+    IF RETURN-CODE = 0
+        PERFORM REPORT-CASE
+    END-IF
+    ADD 1 TO TS-ASSERTIONS.
+
+REPORT-CASE.
+    MOVE SPACES TO WS-VALUE
+    STRING "JsonValid got this wrong: " WS-JSON(1:60)
+        DELIMITED BY SIZE INTO WS-VALUE
+    END-STRING
+    CALL "RecordFailure" USING WS-VALUE.
 END PROGRAM JsonTest.

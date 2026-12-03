@@ -2,6 +2,7 @@
 *> VALIDATION: rules in, errors out.
 *>   CALL "Rule" USING VALIDATION "email" "required|email|max:80"
 *>   CALL "ValidateRequest" USING HTTP-REQUEST VALIDATION
+*>   (then, if VAL-ERROR-COUNT > 0, CALL "FailedValidation")
 *> ---------------------------------------------------------------
 01 VALIDATION.
     05 VAL-RULE-COUNT           PIC 9(4) COMP.

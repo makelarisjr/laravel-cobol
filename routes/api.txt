@@ -1,0 +1,29 @@
+# routes/api.txt: the COBOL routes/api.php
+#
+#   METHOD  URI                 CONTROLLER@ACTION                       MIDDLEWARE
+#
+# Every URI here is under /api: /user below answers at /api/user.
+# These routes get the api middleware group (bootstrap/middleware.txt),
+# not the web one: no session, no cookies, no CSRF token. Errors are
+# JSON, like {"message":"Unauthenticated."}.
+#
+# A client logs in by POSTing its email, password and a device name
+# to /api/tokens, and sends the token it gets back on every request:
+#   Authorization: Bearer 1|9f86d081884c7d659a2feaa0c55ad015a3bf4f1b
+# auth:sanctum lets those requests in, as that user.
+
+# Sanctum's "issuing API tokens" example, with Breeze's login limits
+POST    /tokens             ApiTokenController@store                throttle:6,1
+DELETE  /tokens/current     ApiTokenController@destroy              auth:sanctum
+
+# Route::get('/user', fn (Request $request) => $request->user())
+GET     /user               ApiUserController@me                    auth:sanctum
+
+# Route::apiResource('users', ApiUserController::class)
+#     ->middleware('auth:sanctum')
+GET     /users              ApiUserController@index                 auth:sanctum
+POST    /users              ApiUserController@store                 auth:sanctum
+GET     /users/{id}         ApiUserController@show                  auth:sanctum
+PUT     /users/{id}         ApiUserController@update                auth:sanctum
+PATCH   /users/{id}         ApiUserController@update                auth:sanctum
+DELETE  /users/{id}         ApiUserController@destroy               auth:sanctum

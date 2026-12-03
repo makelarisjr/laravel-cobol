@@ -40,8 +40,14 @@ PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE L-PHASE.
             ADD 1 TO WS-DIFFERENCES
         END-IF
     END-PERFORM
+    *> A page gets 419 Page Expired; a script asking for JSON reads
+    *> Laravel's TokenMismatchException message
     IF WS-EXPECTED = SPACES OR WS-DIFFERENCES > 0
-        CALL "Abort" USING HTTP-RESPONSE "419" " "
+        IF RES-ERRORS-AS-JSON
+            CALL "Abort" USING HTTP-RESPONSE "419" "CSRF token mismatch."
+        ELSE
+            CALL "Abort" USING HTTP-RESPONSE "419" " "
+        END-IF
         MOVE "Y" TO RES-HALTED
     END-IF
     GOBACK.

@@ -9,7 +9,8 @@
 # container on a free local port, and talks to it over HTTP the way
 # a browser would: pages, CSS, errors, registering, logging in and
 # out, a form with its CSRF token, rate limits, maintenance mode,
-# data that survives a restart, and curl for the HTTP client. The
+# data that survives a restart, and curl for the HTTP client. Then
+# as an API client: a token, and requests that carry it. The
 # container and its volume are removed at the end; the image is kept.
 # ===============================================================
 set -eu
@@ -110,7 +111,8 @@ else
 fi
 
 docker run -d --name "$NAME" -p 127.0.0.1::8080 \
-    -e APP_NAME="Docker Smoke Test" "$IMAGE" >/dev/null
+    -e APP_NAME="Docker Smoke Test" -e SANCTUM_EXPIRATION=525600 \
+    "$IMAGE" >/dev/null
 wait_until_up || abort "the container answers on port 8080"
 pass "the container answers on port 8080"
 
@@ -190,6 +192,36 @@ fetch /login --data-urlencode "_token=$TOKEN" \
     --data-urlencode "email=ada@example.com" --data-urlencode "password=correct horse"
 expect_redirect "the right one logs in" /dashboard "Ada Lovelace"
 
+# The JSON API, as a client that is not a browser would use it
+fetch /api/tokens -H 'Content-Type: application/json' \
+    -H 'Accept: application/json' \
+    --data '{"email":"ada@example.com","password":"correct horse","device_name":"smoke test"}'
+expect "the API gives a token for the right password" 201 '"token":"1|'
+API_TOKEN=$(sed -n 's/.*"token":"\([^"]*\)".*/\1/p' "$BODY")
+
+fetch /api/user -H "Authorization: Bearer $API_TOKEN"
+expect "lighttpd passes the Authorization header, and the token logs in" \
+    200 '"email":"ada@example.com"'
+
+fetch /api/user
+if [ "$STATUS" = 401 ] && [ "${TYPE%%;*}" = application/json ] \
+        && grep -q '{"message":"Unauthenticated."}' "$BODY"; then
+    pass "without the token it is a JSON 401"
+else
+    fail "without the token it is a JSON 401"; show "got $STATUS $TYPE"
+fi
+
+fetch /api/users -H "Authorization: Bearer $API_TOKEN" \
+    -H 'Content-Type: application/json' -X POST \
+    --data '{"name":"Katherine Johnson","email":"katherine@example.com","role":"editor"}'
+expect "the token can create a user through the API" 201 '"role":"editor"'
+
+if docker exec "$NAME" /app/docker/cgi-env.sh | grep -q '"SANCTUM_EXPIRATION" => "525600"'; then
+    pass "SANCTUM_EXPIRATION from docker run -e reaches the app"
+else
+    fail "SANCTUM_EXPIRATION from docker run -e reaches the app"
+fi
+
 docker exec "$NAME" ./artisan down >/dev/null 2>&1
 fetch /
 expect "artisan down puts the app in maintenance mode" 503
@@ -201,6 +233,9 @@ docker restart "$NAME" >/dev/null
 wait_until_up || abort "the container comes back after a restart"
 fetch /users
 expect "the login and the data survive a restart" 200 "grace@example.com"
+fetch /api/user -H "Authorization: Bearer $API_TOKEN"
+expect "...and so does the API token" 200 '"email":"ada@example.com"'
+
 
 # A new browser, signing up again and again: throttle:6,1 answers
 # 429 by the seventh try (sooner if the minute holds earlier ones)

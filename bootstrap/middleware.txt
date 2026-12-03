@@ -4,15 +4,21 @@
 AddPoweredByHeader
 CheckForMaintenanceMode
 
-# The web group: runs only for requests that matched a route, around
-# the controller (Laravel's "web" middleware group).
+# The web group: runs only for requests that matched a route in
+# routes/web.txt, around the controller (Laravel's "web" group).
 [web]
 StartSession
 VerifyCsrfToken
 
-# Names routes/web.txt (and the lists above) can use, and the programs
-# they stand for (Laravel's middleware aliases). auth and guest are in
-# framework/Auth.cbl, throttle in framework/RateLimiter.cbl.
+# The api group, for routes/api.txt. Empty, as Laravel's is (it only
+# binds route models): an API has no session and no cookies, so no
+# CSRF either. Clients log in with a token: "auth:sanctum".
+[api]
+
+# Names the routes files (and the lists above) can use, and the
+# programs they stand for (Laravel's middleware aliases). auth and
+# guest are in framework/Auth.cbl, throttle in RateLimiter.cbl.
+# "auth:sanctum" is auth with the sanctum guard (framework/Sanctum.cbl).
 [aliases]
 auth            Authenticate
 guest           RedirectIfAuthenticated

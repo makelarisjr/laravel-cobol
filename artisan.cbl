@@ -221,8 +221,9 @@ SHOW-HELP.
     DISPLAY " ".
 
 SHOW-ROUTE-MIDDLEWARE.
-    *> As Laravel's route:list -v: the web group, then the route's own
-    DISPLAY "            " X"E28782" " web"
+    *> As Laravel's route:list -v: the group (web or api), then the
+    *> route's own
+    DISPLAY "            " X"E28782" " " FUNCTION TRIM(RT-GROUP(I))
     MOVE 1 TO WS-PTR
     PERFORM UNTIL WS-PTR > LENGTH OF RT-MIDDLEWARE(I)
         MOVE SPACES TO WS-MIDDLEWARE

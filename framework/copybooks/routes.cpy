@@ -1,5 +1,6 @@
 *> ---------------------------------------------------------------
-*> ROUTE-TABLE: routes/web.txt, loaded by CALL "RouteTable".
+*> ROUTE-TABLE: routes/web.txt and routes/api.txt, loaded by
+*> CALL "RouteTable".
 *> ---------------------------------------------------------------
 01 ROUTE-TABLE.
     05 RT-LOADED                PIC X.
@@ -11,3 +12,5 @@
         10 RT-ACTION            PIC X(31).
         *> Middleware aliases after the action, e.g. "auth"
         10 RT-MIDDLEWARE        PIC X(64).
+        *> "web", or "api" for routes/api.txt (its URIs start /api)
+        10 RT-GROUP             PIC X(8).

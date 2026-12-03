@@ -3,15 +3,20 @@
 *>
 *>   global middleware, "before" phases (outermost first)
 *>     -> Router (404 / 405 here)
-*>       -> [web] group "before" phases: sessions, CSRF
+*>       -> the route's group, "before" phases: [web] (sessions, CSRF)
+*>          for routes/web.txt, [api] for routes/api.txt
 *>         -> the route's own middleware: auth, guest, throttle
 *>           -> controller
 *>         -> ...and back out, "after" phases, innermost first
 *>   global middleware, "after" phases (innermost first)
 *>
-*> As in Laravel, the web group only runs for a request that matched
-*> a route, so a POST to a path that does not exist is a 404 or 405,
+*> As in Laravel, the group only runs for a request that matched a
+*> route, so a POST to a path that does not exist is a 404 or 405,
 *> not a CSRF failure.
+*>
+*> Errors are JSON ({"message": "..."}) for a request that expects
+*> JSON and for every URL under /api, as with Laravel's
+*> shouldRenderJsonWhen($request->is('api/*') || $request->expectsJson()).
 *>
 *> Laravel builds this onion out of closures ($next). COBOL has no
 *> closures, so each middleware is a program called twice, once per
@@ -33,7 +38,9 @@ FD MIDDLEWARE-FILE.
 WORKING-STORAGE SECTION.
 01 WS-FS                        PIC XX.
 01 WS-LOADED                    PIC X VALUE "N".
-01 WS-GROUP                     PIC X.
+*> The section of bootstrap/middleware.txt being read: global, web,
+*> api or aliases
+01 WS-GROUP                     PIC X(8).
 01 WS-MIDDLEWARE-COUNT          PIC 9(4) COMP VALUE 0.
 01 WS-MIDDLEWARE-LIST.
     05 WS-MIDDLEWARE OCCURS 16 TIMES.
@@ -44,6 +51,11 @@ WORKING-STORAGE SECTION.
     05 WS-WEB OCCURS 16 TIMES.
         10 WS-WEB-PROGRAM       PIC X(31).
         10 WS-WEB-PARAMS        PIC X(64).
+01 WS-API-COUNT                 PIC 9(4) COMP VALUE 0.
+01 WS-API-LIST.
+    05 WS-API OCCURS 16 TIMES.
+        10 WS-API-PROGRAM       PIC X(31).
+        10 WS-API-PARAMS        PIC X(64).
 *> [aliases]: "auth" -> Authenticate, as in Laravel's middleware aliases
 01 WS-ALIAS-COUNT               PIC 9(4) COMP VALUE 0.
 01 WS-ALIAS-LIST.
@@ -65,13 +77,16 @@ WORKING-STORAGE SECTION.
 01 J                            PIC S9(4) COMP.
 01 WS-LINE                      PIC X(256).
 01 WS-RAN                       PIC S9(4) COMP.
-01 WS-WEB-RAN                   PIC S9(4) COMP.
+01 WS-GROUP-RAN                 PIC S9(4) COMP.
 01 WS-MISSING                   PIC X(31).
 01 I                            PIC S9(4) COMP.
 01 WS-PHASE                     PIC X(8).
 01 WS-ROUTE-STATUS              PIC 9(3).
-01 WS-MESSAGE                   PIC X(160).
+01 WS-MESSAGE                   PIC X(256).
 01 WS-HAS-CONTENT-TYPE          PIC X.
+01 WS-EXPECTS-JSON              PIC X.
+*> $request->path(): "api/users", or "/" for the home page
+01 WS-ROUTE-PATH                PIC X(256).
 COPY "auth.cpy".
 LINKAGE SECTION.
 COPY "request.cpy".
@@ -83,8 +98,9 @@ PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE.
     INITIALIZE HTTP-RESPONSE
     MOVE 200 TO RES-STATUS
     *> A new request: nobody is known to be logged in until its
-    *> session says so
+    *> session (or its API token) says so
     INITIALIZE AUTH-STATE
+    PERFORM DECIDE-ERROR-FORMAT
 
     *> On the way in: "before" phases, outermost first
     MOVE "before" TO WS-PHASE
@@ -122,6 +138,16 @@ PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE.
     MOVE 0 TO RETURN-CODE
     GOBACK.
 
+DECIDE-ERROR-FORMAT.
+    *> JSON for an API URL, or for a client that asked for JSON
+    CALL "RequestExpectsJson" USING HTTP-REQUEST WS-EXPECTS-JSON
+    IF WS-EXPECTS-JSON = "Y" OR REQ-PATH = "/api"
+                             OR REQ-PATH(1:5) = "/api/"
+        MOVE "Y" TO RES-JSON-ERRORS
+    ELSE
+        MOVE "N" TO RES-JSON-ERRORS
+    END-IF.
+
 DISPATCH-TO-ROUTE.
     IF REQ-TOO-LARGE = "Y"
         CALL "Abort" USING HTTP-RESPONSE "413" " "
@@ -132,30 +158,66 @@ DISPATCH-TO-ROUTE.
         EXIT PARAGRAPH
     END-IF
     CALL "Router" USING HTTP-REQUEST WS-ROUTE-STATUS
+    *> Laravel's messages name the route, for API clients; the error
+    *> pages just say "Not Found"
+    MOVE SPACES TO WS-MESSAGE WS-ROUTE-PATH
+    IF REQ-PATH = "/"
+        MOVE "/" TO WS-ROUTE-PATH
+    ELSE
+        MOVE REQ-PATH(2:) TO WS-ROUTE-PATH
+    END-IF
     EVALUATE WS-ROUTE-STATUS
         WHEN 200
-            PERFORM RUN-WEB-GROUP
+            PERFORM RUN-ROUTE-GROUP
         WHEN 405
-            CALL "Abort" USING HTTP-RESPONSE "405" " "
+            IF RES-ERRORS-AS-JSON
+                STRING "The " DELIMITED BY SIZE
+                       REQ-METHOD DELIMITED BY SPACE
+                       " method is not supported for route "
+                           DELIMITED BY SIZE
+                       WS-ROUTE-PATH DELIMITED BY SPACE
+                       ". Supported methods: " DELIMITED BY SIZE
+                       REQ-ALLOW DELIMITED BY "  "
+                       "." DELIMITED BY SIZE
+                    INTO WS-MESSAGE
+                END-STRING
+            END-IF
+            CALL "Abort" USING HTTP-RESPONSE "405" WS-MESSAGE
+            *> RFC 9110: a 405 says which methods would do
+            CALL "ResponseHeader" USING HTTP-RESPONSE "Allow" REQ-ALLOW
         WHEN OTHER
-            CALL "Abort" USING HTTP-RESPONSE "404" " "
+            IF RES-ERRORS-AS-JSON
+                STRING "The route " DELIMITED BY SIZE
+                       WS-ROUTE-PATH DELIMITED BY SPACE
+                       " could not be found." DELIMITED BY SIZE
+                    INTO WS-MESSAGE
+                END-STRING
+            END-IF
+            CALL "Abort" USING HTTP-RESPONSE "404" WS-MESSAGE
     END-EVALUATE.
 
-RUN-WEB-GROUP.
-    *> The same onion again, around the controller: the web group
-    *> first, then the route's own middleware, so "auth" can read
-    *> the session that StartSession has loaded
+RUN-ROUTE-GROUP.
+    *> The same onion again, around the controller: the route's
+    *> group first (web or api), then its own middleware, so "auth"
+    *> can read the session that StartSession has loaded
     MOVE 0 TO WS-ROUTE-COUNT
-    PERFORM VARYING I FROM 1 BY 1 UNTIL I > WS-WEB-COUNT
-        ADD 1 TO WS-ROUTE-COUNT
-        MOVE WS-WEB(I) TO WS-ROUTE-MW(WS-ROUTE-COUNT)
-    END-PERFORM
+    IF REQ-ROUTE-GROUP = "api"
+        PERFORM VARYING I FROM 1 BY 1 UNTIL I > WS-API-COUNT
+            ADD 1 TO WS-ROUTE-COUNT
+            MOVE WS-API(I) TO WS-ROUTE-MW(WS-ROUTE-COUNT)
+        END-PERFORM
+    ELSE
+        PERFORM VARYING I FROM 1 BY 1 UNTIL I > WS-WEB-COUNT
+            ADD 1 TO WS-ROUTE-COUNT
+            MOVE WS-WEB(I) TO WS-ROUTE-MW(WS-ROUTE-COUNT)
+        END-PERFORM
+    END-IF
     PERFORM ADD-ROUTE-MIDDLEWARE
     MOVE "before" TO WS-PHASE
-    MOVE 0 TO WS-WEB-RAN
+    MOVE 0 TO WS-GROUP-RAN
     PERFORM VARYING I FROM 1 BY 1
             UNTIL I > WS-ROUTE-COUNT OR RES-IS-HALTED
-        MOVE I TO WS-WEB-RAN
+        MOVE I TO WS-GROUP-RAN
         CALL WS-ROUTE-PROGRAM(I) USING HTTP-REQUEST HTTP-RESPONSE
                 WS-PHASE WS-ROUTE-PARAMS(I)
             ON EXCEPTION
@@ -164,12 +226,15 @@ RUN-WEB-GROUP.
         END-CALL
     END-PERFORM
     IF RES-IS-HALTED
-        SUBTRACT 1 FROM WS-WEB-RAN
+        SUBTRACT 1 FROM WS-GROUP-RAN
     ELSE
         PERFORM CALL-CONTROLLER
+        *> A JSON body must be whole: one left open, or one the
+        *> writer could not finish, becomes a 500 here
+        CALL "JsonFinish" USING HTTP-RESPONSE
     END-IF
     MOVE "after" TO WS-PHASE
-    PERFORM VARYING I FROM WS-WEB-RAN BY -1 UNTIL I < 1
+    PERFORM VARYING I FROM WS-GROUP-RAN BY -1 UNTIL I < 1
         CALL WS-ROUTE-PROGRAM(I) USING HTTP-REQUEST HTTP-RESPONSE
                 WS-PHASE WS-ROUTE-PARAMS(I)
             ON EXCEPTION
@@ -245,6 +310,10 @@ MISSING-MIDDLEWARE.
     MOVE "Y" TO RES-HALTED.
 
 DEFAULT-CONTENT-TYPE.
+    *> A 204 has no body, so nothing to describe
+    IF RES-STATUS = 204
+        EXIT PARAGRAPH
+    END-IF
     MOVE "N" TO WS-HAS-CONTENT-TYPE
     PERFORM VARYING I FROM 1 BY 1 UNTIL I > RES-HEADER-COUNT
         IF FUNCTION LOWER-CASE(RES-HEADER-NAME(I)) = "content-type"
@@ -258,9 +327,9 @@ DEFAULT-CONTENT-TYPE.
 
 LOAD-MIDDLEWARE.
     *> Global middleware first; a "[web]" line starts the web group,
-    *> "[aliases]" the names routes can use
+    *> "[api]" the api group, "[aliases]" the names routes can use
     MOVE "Y" TO WS-LOADED
-    MOVE "G" TO WS-GROUP
+    MOVE "global" TO WS-GROUP
     OPEN INPUT MIDDLEWARE-FILE
     PERFORM UNTIL EXIT
         READ MIDDLEWARE-FILE
@@ -270,15 +339,18 @@ LOAD-MIDDLEWARE.
         IF WS-LINE = SPACES OR WS-LINE(1:1) = "#"
             EXIT PERFORM CYCLE
         END-IF
-        IF WS-LINE = "[web]"
-            MOVE "W" TO WS-GROUP
-            EXIT PERFORM CYCLE
-        END-IF
-        IF WS-LINE = "[aliases]"
-            MOVE "A" TO WS-GROUP
-            EXIT PERFORM CYCLE
-        END-IF
-        IF WS-GROUP = "A"
+        EVALUATE WS-LINE
+            WHEN "[web]"
+                MOVE "web" TO WS-GROUP
+                EXIT PERFORM CYCLE
+            WHEN "[api]"
+                MOVE "api" TO WS-GROUP
+                EXIT PERFORM CYCLE
+            WHEN "[aliases]"
+                MOVE "aliases" TO WS-GROUP
+                EXIT PERFORM CYCLE
+        END-EVALUATE
+        IF WS-GROUP = "aliases"
             *> "auth  Authenticate"
             IF WS-ALIAS-COUNT < 16
                 ADD 1 TO WS-ALIAS-COUNT
@@ -291,19 +363,26 @@ LOAD-MIDDLEWARE.
         END-IF
         MOVE WS-LINE TO WS-NAME
         PERFORM SPLIT-NAME
-        IF WS-GROUP = "W"
-            IF WS-WEB-COUNT < 16
-                ADD 1 TO WS-WEB-COUNT
-                MOVE WS-PROGRAM TO WS-WEB-PROGRAM(WS-WEB-COUNT)
-                MOVE WS-PARAMS TO WS-WEB-PARAMS(WS-WEB-COUNT)
-            END-IF
-        ELSE
-            IF WS-MIDDLEWARE-COUNT < 16
-                ADD 1 TO WS-MIDDLEWARE-COUNT
-                MOVE WS-PROGRAM TO WS-MIDDLEWARE-PROGRAM(WS-MIDDLEWARE-COUNT)
-                MOVE WS-PARAMS TO WS-MIDDLEWARE-PARAMS(WS-MIDDLEWARE-COUNT)
-            END-IF
-        END-IF
+        EVALUATE WS-GROUP
+            WHEN "web"
+                IF WS-WEB-COUNT < 16
+                    ADD 1 TO WS-WEB-COUNT
+                    MOVE WS-PROGRAM TO WS-WEB-PROGRAM(WS-WEB-COUNT)
+                    MOVE WS-PARAMS TO WS-WEB-PARAMS(WS-WEB-COUNT)
+                END-IF
+            WHEN "api"
+                IF WS-API-COUNT < 16
+                    ADD 1 TO WS-API-COUNT
+                    MOVE WS-PROGRAM TO WS-API-PROGRAM(WS-API-COUNT)
+                    MOVE WS-PARAMS TO WS-API-PARAMS(WS-API-COUNT)
+                END-IF
+            WHEN OTHER
+                IF WS-MIDDLEWARE-COUNT < 16
+                    ADD 1 TO WS-MIDDLEWARE-COUNT
+                    MOVE WS-PROGRAM TO WS-MIDDLEWARE-PROGRAM(WS-MIDDLEWARE-COUNT)
+                    MOVE WS-PARAMS TO WS-MIDDLEWARE-PARAMS(WS-MIDDLEWARE-COUNT)
+                END-IF
+        END-EVALUATE
     END-PERFORM
     CLOSE MIDDLEWARE-FILE
     *> The aliases come last in the file, so the groups can use them
@@ -317,5 +396,10 @@ LOAD-MIDDLEWARE.
         MOVE WS-WEB-PROGRAM(I) TO WS-PROGRAM
         PERFORM RESOLVE-ALIAS
         MOVE WS-PROGRAM TO WS-WEB-PROGRAM(I)
+    END-PERFORM
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > WS-API-COUNT
+        MOVE WS-API-PROGRAM(I) TO WS-PROGRAM
+        PERFORM RESOLVE-ALIAS
+        MOVE WS-PROGRAM TO WS-API-PROGRAM(I)
     END-PERFORM.
 END PROGRAM Kernel.

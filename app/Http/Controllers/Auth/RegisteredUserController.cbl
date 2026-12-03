@@ -41,7 +41,8 @@ STORE-ACTION.
     CALL "Rule" USING VALIDATION "password" "required|confirmed|min:8"
     CALL "ValidateRequest" USING HTTP-REQUEST VALIDATION
     IF VAL-ERROR-COUNT > 0
-        CALL "RedirectBack" USING HTTP-RESPONSE
+        CALL "FailedValidation" USING HTTP-REQUEST VALIDATION
+            HTTP-RESPONSE
         EXIT PARAGRAPH
     END-IF
 

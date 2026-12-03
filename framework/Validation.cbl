@@ -1,19 +1,31 @@
 *> ===============================================================
 *> Validation.cbl: $request->validate([...]).
 *>   Rule             add "field" => "required|email|max:80"
-*>   ValidateRequest  check every rule. On failure, it flashes the
-*>                    first error per field to the session as
+*>   ValidateRequest  check every rule: the first error per field
+*>                    goes in VALIDATION
+*>   FailedValidation what Laravel's ValidationException does: for a
+*>                    form, flash the errors to the session as
 *>                    "errors.<field>" (read by @error and $errors)
-*>                    and the submitted input as "old.<field>"
-*>                    (old()). The controller then redirects back,
-*>                    and the form shows both on the next request.
-*>   WithErrors       an error the controller found itself, flashed
-*>                    the same way: back()->withErrors([...])->withInput()
-*>   FlashErrors      the flashing, shared by the two above
+*>                    and the input as "old.<field>" (old()), and
+*>                    redirect back to the form; for an API client,
+*>                    422 with {"message": ..., "errors": {...}}
+*>   ValidationException  one error the controller found itself, such
+*>                    as a wrong password, answered the same way:
+*>                    ValidationException::withMessages([...])
+*>   FlashErrors      the flashing, for FailedValidation
 *>
-*> Rules: required, string, nullable, email, min:N, max:N, numeric,
-*>        boolean, in:a,b,c, unique:table,column[,ignore-id],
-*>        confirmed, lowercase
+*>     CALL "ValidateRequest" USING HTTP-REQUEST VALIDATION
+*>     IF VAL-ERROR-COUNT > 0
+*>         CALL "FailedValidation" USING HTTP-REQUEST VALIDATION
+*>             HTTP-RESPONSE
+*>         EXIT PARAGRAPH
+*>     END-IF
+*>
+*> Rules: required, sometimes, nullable, string, integer, numeric,
+*>        boolean, array, email, min:N, max:N, in:a,b,c,
+*>        unique:table,column[,ignore-id], confirmed, lowercase.
+*> min and max count characters, or the items of a JSON array, or,
+*> with integer or numeric, compare the number itself.
 *> ===============================================================
 
 IDENTIFICATION DIVISION.
@@ -72,6 +84,30 @@ COPY "model.cpy".
 01 WS-CHOICE-PTR                PIC 9(4) COMP.
 01 WS-PARAM-LEN                 PIC 9(4) COMP.
 01 WS-CONFIRMATION-KEY          PIC X(48).
+*> The input's type (string, or from JSON: number, boolean, null,
+*> array, object), and whether it was sent at all
+01 WS-TYPE                      PIC X(7).
+01 WS-PRESENT                   PIC X.
+*> What the field's rules say about it as a whole
+01 WS-SOMETIMES                 PIC X.
+01 WS-NUMERIC-RULE              PIC X.
+*> Numbers, for numeric min and max: doubles, so 1e300 can't wrap
+*> round to something small
+01 WS-NUMBER                    USAGE COMP-2.
+01 WS-LIMIT                     USAGE COMP-2.
+01 WS-POWER                     USAGE COMP-2.
+01 WS-STEP                      PIC S9(9) COMP.
+01 WS-EXPONENT                  PIC S9(9) COMP.
+01 WS-EXPONENT-TEXT             PIC X(4).
+01 WS-EXPONENT-SIGN             PIC S9 COMP.
+01 WS-SIGN                      PIC S9 COMP.
+01 WS-SIGNIFICAND               PIC 9(18) COMP.
+01 WS-SIGNIFICANT               PIC 9(4) COMP.
+01 WS-SCALE                     PIC S9(9) COMP.
+01 WS-MANTISSA-DIGITS           PIC 9(4) COMP.
+01 WS-POS                       PIC 9(4) COMP.
+01 WS-DIGITS                    PIC 9(4) COMP.
+01 WS-ITEMS                     PIC 9(9).
 LINKAGE SECTION.
 COPY "request.cpy".
 COPY "validation.cpy".
@@ -80,22 +116,39 @@ PROCEDURE DIVISION USING HTTP-REQUEST VALIDATION.
     PERFORM VARYING R FROM 1 BY 1 UNTIL R > VAL-RULE-COUNT
         PERFORM VALIDATE-FIELD
     END-PERFORM
-    IF VAL-ERROR-COUNT > 0
-        CALL "FlashErrors" USING HTTP-REQUEST VALIDATION
-    END-IF
     GOBACK.
 
 VALIDATE-FIELD.
     MOVE SPACES TO WS-VALUE
-    MOVE "N" TO WS-CUT
+    MOVE "string" TO WS-TYPE
+    MOVE "N" TO WS-CUT WS-PRESENT
     PERFORM VARYING I FROM 1 BY 1 UNTIL I > REQ-INPUT-COUNT
         IF REQ-INPUT-KEY(I) = VAL-FIELD(R)
             MOVE REQ-INPUT-VAL(I) TO WS-VALUE
             MOVE REQ-INPUT-CUT(I) TO WS-CUT
+            MOVE "Y" TO WS-PRESENT
+            IF REQ-INPUT-TYPE(I) NOT = SPACES
+                MOVE REQ-INPUT-TYPE(I) TO WS-TYPE
+            END-IF
             EXIT PERFORM
         END-IF
     END-PERFORM
+    PERFORM SCAN-RULES
+    *> sometimes: a field that wasn't sent isn't checked (a PATCH)
+    IF WS-SOMETIMES = "Y" AND WS-PRESENT = "N"
+        EXIT PARAGRAPH
+    END-IF
     MOVE FUNCTION LENGTH(FUNCTION TRIM(WS-VALUE TRAILING)) TO WS-VLEN
+    IF WS-VALUE = SPACES
+        MOVE 0 TO WS-VLEN
+    END-IF
+    *> [] and {} are as empty as "" to required
+    IF (WS-TYPE = "array" OR WS-TYPE = "object") AND WS-CUT NOT = "Y"
+        CALL "JsonCount" USING WS-VALUE " " WS-ITEMS
+        IF WS-ITEMS = 0
+            MOVE 0 TO WS-VLEN
+        END-IF
+    END-IF
     *> "first_name" reads as "first name" in messages
     MOVE VAL-FIELD(R) TO WS-LABEL
     INSPECT WS-LABEL CONVERTING "_" TO " "
@@ -132,6 +185,30 @@ VALIDATE-FIELD.
         PERFORM APPLY-RULE
     END-PERFORM.
 
+SCAN-RULES.
+    *> sometimes, and integer or numeric, change how the field's
+    *> other rules work, wherever they are in the list
+    MOVE "N" TO WS-SOMETIMES WS-NUMERIC-RULE
+    MOVE FUNCTION LENGTH(FUNCTION TRIM(VAL-RULES(R) TRAILING))
+        TO WS-RULES-LEN
+    MOVE 1 TO WS-PTR
+    PERFORM UNTIL WS-PTR > WS-RULES-LEN
+        MOVE SPACES TO WS-ONE-RULE WS-RULE-NAME
+        UNSTRING VAL-RULES(R)(1:WS-RULES-LEN) DELIMITED BY "|"
+            INTO WS-ONE-RULE
+            WITH POINTER WS-PTR
+        END-UNSTRING
+        UNSTRING WS-ONE-RULE DELIMITED BY ":" INTO WS-RULE-NAME
+        END-UNSTRING
+        EVALUATE WS-RULE-NAME
+            WHEN "sometimes"
+                MOVE "Y" TO WS-SOMETIMES
+            WHEN "integer"
+            WHEN "numeric"
+                MOVE "Y" TO WS-NUMERIC-RULE
+        END-EVALUATE
+    END-PERFORM.
+
 APPLY-RULE.
     *> As in Laravel, an empty optional field skips every rule but "required"
     IF WS-VLEN = 0 AND WS-RULE-NAME NOT = "required"
@@ -146,15 +223,40 @@ APPLY-RULE.
                     DELIMITED BY SIZE INTO WS-MSG
                 END-STRING
             END-IF
-        WHEN "string"
         WHEN "nullable"
-            *> Form input is always a string, and empty optional
-            *> fields already skip their rules
+        WHEN "sometimes"
+            *> Empty optional fields already skip their rules, and
+            *> sometimes was dealt with before any rule ran
             CONTINUE
+        WHEN "string"
+            *> Form input is always a string; JSON can send 36 or true
+            IF WS-TYPE NOT = "string"
+                STRING "The " WS-LABEL(1:WS-LABEL-LEN)
+                       " field must be a string."
+                    DELIMITED BY SIZE INTO WS-MSG
+                END-STRING
+            END-IF
+        WHEN "array"
+            IF WS-TYPE NOT = "array" AND WS-TYPE NOT = "object"
+                STRING "The " WS-LABEL(1:WS-LABEL-LEN)
+                       " field must be an array."
+                    DELIMITED BY SIZE INTO WS-MSG
+                END-STRING
+            END-IF
+        WHEN "integer"
+            PERFORM CHECK-INTEGER
+            IF WS-OK = "N"
+                STRING "The " WS-LABEL(1:WS-LABEL-LEN)
+                       " field must be an integer."
+                    DELIMITED BY SIZE INTO WS-MSG
+                END-STRING
+            END-IF
         WHEN "boolean"
             *> Laravel accepts true, false, 1, 0, "1" and "0"; a form
-            *> can only send the last two
-            IF WS-VALUE NOT = "0" AND WS-VALUE NOT = "1"
+            *> can only send the last two. JSON's true and false are
+            *> "1" and "0" by now.
+            IF (WS-VALUE NOT = "0" AND WS-VALUE NOT = "1")
+               OR WS-TYPE = "array" OR WS-TYPE = "object"
                 STRING "The " WS-LABEL(1:WS-LABEL-LEN)
                        " field must be true or false."
                     DELIMITED BY SIZE INTO WS-MSG
@@ -169,27 +271,11 @@ APPLY-RULE.
                 END-STRING
             END-IF
         WHEN "max"
-            MOVE FUNCTION NUMVAL(WS-RULE-PARAM) TO WS-N
-            IF WS-VLEN > WS-N
-                PERFORM FORMAT-N
-                STRING "The " WS-LABEL(1:WS-LABEL-LEN)
-                       " field must not be greater than "
-                       WS-N-TEXT(1:WS-N-LEN) " characters."
-                    DELIMITED BY SIZE INTO WS-MSG
-                END-STRING
-            END-IF
         WHEN "min"
-            MOVE FUNCTION NUMVAL(WS-RULE-PARAM) TO WS-N
-            IF WS-VLEN < WS-N
-                PERFORM FORMAT-N
-                STRING "The " WS-LABEL(1:WS-LABEL-LEN)
-                       " field must be at least "
-                       WS-N-TEXT(1:WS-N-LEN) " characters."
-                    DELIMITED BY SIZE INTO WS-MSG
-                END-STRING
-            END-IF
+            PERFORM CHECK-SIZE
         WHEN "numeric"
-            IF FUNCTION TEST-NUMVAL(WS-VALUE(1:WS-VLEN)) NOT = 0
+            PERFORM CHECK-NUMERIC
+            IF WS-OK = "N"
                 STRING "The " WS-LABEL(1:WS-LABEL-LEN)
                        " field must be a number."
                     DELIMITED BY SIZE INTO WS-MSG
@@ -230,6 +316,251 @@ APPLY-RULE.
     END-EVALUATE
     IF WS-MSG NOT = SPACES
         PERFORM ADD-ERROR
+    END-IF.
+
+CHECK-SIZE.
+    *> max:N and min:N measure what Laravel's getSize() does: a JSON
+    *> array's items; a number, if the field must be one; else the
+    *> length (in bytes here, to stay in step with the columns)
+    EVALUATE TRUE
+        WHEN WS-TYPE = "array" OR WS-TYPE = "object"
+            CALL "JsonCount" USING WS-VALUE " " WS-ITEMS
+            MOVE FUNCTION NUMVAL(WS-RULE-PARAM) TO WS-N
+            PERFORM FORMAT-N
+            IF WS-RULE-NAME = "max" AND WS-ITEMS > WS-N
+                STRING "The " WS-LABEL(1:WS-LABEL-LEN)
+                       " field must not have more than "
+                       WS-N-TEXT(1:WS-N-LEN) " items."
+                    DELIMITED BY SIZE INTO WS-MSG
+                END-STRING
+            END-IF
+            IF WS-RULE-NAME = "min" AND WS-ITEMS < WS-N
+                STRING "The " WS-LABEL(1:WS-LABEL-LEN)
+                       " field must have at least "
+                       WS-N-TEXT(1:WS-N-LEN) " items."
+                    DELIMITED BY SIZE INTO WS-MSG
+                END-STRING
+            END-IF
+        WHEN WS-NUMERIC-RULE = "Y"
+            PERFORM CHECK-NUMERIC
+            IF WS-OK = "N"
+                *> The numeric rule says so already
+                EXIT PARAGRAPH
+            END-IF
+            PERFORM NUMBER-VALUE
+            COMPUTE WS-LIMIT = FUNCTION NUMVAL(WS-RULE-PARAM)
+            IF WS-RULE-NAME = "max" AND WS-NUMBER > WS-LIMIT
+                STRING "The " WS-LABEL(1:WS-LABEL-LEN)
+                       " field must not be greater than "
+                       FUNCTION TRIM(WS-RULE-PARAM) "."
+                    DELIMITED BY SIZE INTO WS-MSG
+                END-STRING
+            END-IF
+            IF WS-RULE-NAME = "min" AND WS-NUMBER < WS-LIMIT
+                STRING "The " WS-LABEL(1:WS-LABEL-LEN)
+                       " field must be at least "
+                       FUNCTION TRIM(WS-RULE-PARAM) "."
+                    DELIMITED BY SIZE INTO WS-MSG
+                END-STRING
+            END-IF
+        WHEN OTHER
+            MOVE FUNCTION NUMVAL(WS-RULE-PARAM) TO WS-N
+            PERFORM FORMAT-N
+            IF WS-RULE-NAME = "max" AND WS-VLEN > WS-N
+                STRING "The " WS-LABEL(1:WS-LABEL-LEN)
+                       " field must not be greater than "
+                       WS-N-TEXT(1:WS-N-LEN) " characters."
+                    DELIMITED BY SIZE INTO WS-MSG
+                END-STRING
+            END-IF
+            IF WS-RULE-NAME = "min" AND WS-VLEN < WS-N
+                STRING "The " WS-LABEL(1:WS-LABEL-LEN)
+                       " field must be at least "
+                       WS-N-TEXT(1:WS-N-LEN) " characters."
+                    DELIMITED BY SIZE INTO WS-MSG
+                END-STRING
+            END-IF
+    END-EVALUATE.
+
+CHECK-NUMERIC.
+    *> PHP's is_numeric(): [+-] digits [. digits] [e [+-] digits], or
+    *> a JSON number; never true, false or an array
+    MOVE "N" TO WS-OK
+    IF WS-TYPE = "number"
+        MOVE "Y" TO WS-OK
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-TYPE NOT = "string" OR WS-VLEN = 0
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 1 TO WS-POS
+    IF WS-VALUE(1:1) = "+" OR WS-VALUE(1:1) = "-"
+        ADD 1 TO WS-POS
+    END-IF
+    PERFORM SKIP-DIGITS
+    MOVE WS-DIGITS TO WS-MANTISSA-DIGITS
+    IF WS-POS <= WS-VLEN
+        IF WS-VALUE(WS-POS:1) = "."
+            ADD 1 TO WS-POS
+            PERFORM SKIP-DIGITS
+            ADD WS-DIGITS TO WS-MANTISSA-DIGITS
+        END-IF
+    END-IF
+    IF WS-MANTISSA-DIGITS = 0
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-POS <= WS-VLEN
+        IF WS-VALUE(WS-POS:1) = "e" OR WS-VALUE(WS-POS:1) = "E"
+            ADD 1 TO WS-POS
+            IF WS-POS <= WS-VLEN
+                IF WS-VALUE(WS-POS:1) = "+" OR WS-VALUE(WS-POS:1) = "-"
+                    ADD 1 TO WS-POS
+                END-IF
+            END-IF
+            PERFORM SKIP-DIGITS
+            IF WS-DIGITS = 0
+                EXIT PARAGRAPH
+            END-IF
+        END-IF
+    END-IF
+    IF WS-POS > WS-VLEN
+        MOVE "Y" TO WS-OK
+    END-IF.
+
+CHECK-INTEGER.
+    *> filter_var($value, FILTER_VALIDATE_INT): [+-] then 0 or digits
+    *> without a leading zero, that fit in 64 bits (here: 18 digits)
+    MOVE "N" TO WS-OK
+    IF (WS-TYPE NOT = "string" AND WS-TYPE NOT = "number")
+       OR WS-VLEN = 0
+        EXIT PARAGRAPH
+    END-IF
+    MOVE 1 TO WS-POS
+    IF WS-VALUE(1:1) = "+" OR WS-VALUE(1:1) = "-"
+        ADD 1 TO WS-POS
+    END-IF
+    IF WS-POS > WS-VLEN
+        EXIT PARAGRAPH
+    END-IF
+    IF WS-VALUE(WS-POS:1) = "0"
+        IF WS-POS = WS-VLEN
+            MOVE "Y" TO WS-OK
+        END-IF
+        EXIT PARAGRAPH
+    END-IF
+    PERFORM SKIP-DIGITS
+    IF WS-POS > WS-VLEN AND WS-DIGITS > 0 AND WS-DIGITS <= 18
+        MOVE "Y" TO WS-OK
+    END-IF.
+
+SKIP-DIGITS.
+    MOVE 0 TO WS-DIGITS
+    PERFORM UNTIL WS-POS > WS-VLEN
+        IF WS-VALUE(WS-POS:1) < "0" OR WS-VALUE(WS-POS:1) > "9"
+            EXIT PERFORM
+        END-IF
+        ADD 1 TO WS-POS
+        ADD 1 TO WS-DIGITS
+    END-PERFORM.
+
+NUMBER-VALUE.
+    *> WS-VALUE, already numeric, as a double, built from its first
+    *> 17 significant digits and a power of ten. NUMVAL-F can't be
+    *> trusted with 200 digits or 1e400, and "too big" must never
+    *> come back small enough to pass a max. Past 1e300 is 1e300.
+    MOVE 1 TO WS-SIGN WS-POS
+    MOVE 0 TO WS-SIGNIFICAND WS-SIGNIFICANT WS-SCALE WS-EXPONENT
+    IF WS-VALUE(1:1) = "-"
+        MOVE -1 TO WS-SIGN
+    END-IF
+    IF WS-VALUE(1:1) = "-" OR WS-VALUE(1:1) = "+"
+        ADD 1 TO WS-POS
+    END-IF
+    PERFORM UNTIL WS-POS > WS-VLEN
+        IF WS-VALUE(WS-POS:1) < "0" OR WS-VALUE(WS-POS:1) > "9"
+            EXIT PERFORM
+        END-IF
+        IF WS-SIGNIFICANT < 17
+            PERFORM TAKE-DIGIT
+        ELSE
+            *> A digit of the whole part that doesn't fit: x10
+            ADD 1 TO WS-SCALE
+        END-IF
+        ADD 1 TO WS-POS
+    END-PERFORM
+    IF WS-POS <= WS-VLEN
+        IF WS-VALUE(WS-POS:1) = "."
+            ADD 1 TO WS-POS
+            PERFORM UNTIL WS-POS > WS-VLEN
+                IF WS-VALUE(WS-POS:1) < "0" OR WS-VALUE(WS-POS:1) > "9"
+                    EXIT PERFORM
+                END-IF
+                IF WS-SIGNIFICANT < 17
+                    PERFORM TAKE-DIGIT
+                    SUBTRACT 1 FROM WS-SCALE
+                END-IF
+                ADD 1 TO WS-POS
+            END-PERFORM
+        END-IF
+    END-IF
+    IF WS-POS < WS-VLEN
+        *> e, then the exponent: more than four digits is out of
+        *> range either way
+        ADD 1 TO WS-POS
+        MOVE 1 TO WS-EXPONENT-SIGN
+        IF WS-VALUE(WS-POS:1) = "-"
+            MOVE -1 TO WS-EXPONENT-SIGN
+        END-IF
+        IF WS-VALUE(WS-POS:1) = "+" OR WS-VALUE(WS-POS:1) = "-"
+            ADD 1 TO WS-POS
+        END-IF
+        IF WS-VLEN - WS-POS + 1 > 4
+            MOVE 9999 TO WS-EXPONENT
+        ELSE
+            MOVE WS-VALUE(WS-POS:WS-VLEN - WS-POS + 1) TO WS-EXPONENT-TEXT
+            MOVE FUNCTION NUMVAL(WS-EXPONENT-TEXT) TO WS-EXPONENT
+        END-IF
+        COMPUTE WS-SCALE = WS-SCALE + WS-EXPONENT-SIGN * WS-EXPONENT
+    END-IF
+    *> No "10 ** n" here: GnuCOBOL quietly makes 10 ** 300 and
+    *> 10 ** -280 zero. Times or divided by ten, n times, does not.
+    EVALUATE TRUE
+        WHEN WS-SIGNIFICAND = 0
+            MOVE 0 TO WS-NUMBER
+        WHEN WS-SIGNIFICANT + WS-SCALE > 300
+            MOVE 1.0E300 TO WS-NUMBER
+        WHEN WS-SIGNIFICANT + WS-SCALE < -300
+            MOVE 0 TO WS-NUMBER
+        WHEN WS-SCALE >= 0
+            MOVE WS-SIGNIFICAND TO WS-NUMBER
+            PERFORM WS-SCALE TIMES
+                COMPUTE WS-NUMBER = WS-NUMBER * 10
+            END-PERFORM
+        WHEN OTHER
+            *> One division by an exact power of ten (up to 10^22, as
+            *> a double holds those exactly), so 0.33 is NUMVAL's 0.33
+            MOVE WS-SIGNIFICAND TO WS-NUMBER
+            MOVE 1 TO WS-POWER
+            PERFORM VARYING WS-STEP FROM 1 BY 1
+                    UNTIL WS-STEP > 0 - WS-SCALE OR WS-STEP > 22
+                COMPUTE WS-POWER = WS-POWER * 10
+            END-PERFORM
+            COMPUTE WS-NUMBER = WS-NUMBER / WS-POWER
+            PERFORM VARYING WS-STEP FROM 23 BY 1
+                    UNTIL WS-STEP > 0 - WS-SCALE
+                COMPUTE WS-NUMBER = WS-NUMBER / 10
+            END-PERFORM
+    END-EVALUATE
+    IF WS-SIGN < 0
+        COMPUTE WS-NUMBER = 0 - WS-NUMBER
+    END-IF.
+
+TAKE-DIGIT.
+    *> One more digit of the significand; leading zeros don't count
+    COMPUTE WS-SIGNIFICAND = WS-SIGNIFICAND * 10
+        + FUNCTION ORD(WS-VALUE(WS-POS:1)) - FUNCTION ORD("0")
+    IF WS-SIGNIFICAND > 0
+        ADD 1 TO WS-SIGNIFICANT
     END-IF.
 
 CHECK-EMAIL.
@@ -410,21 +741,83 @@ END PROGRAM FlashErrors.
 
 
 IDENTIFICATION DIVISION.
-PROGRAM-ID. WithErrors.
+PROGRAM-ID. FailedValidation.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 I                            PIC 9(4) COMP.
+01 WS-SUMMARY                   PIC X(256).
+01 WS-MORE                      PIC 9(4) COMP.
+01 WS-MORE-EDIT                 PIC Z(3)9.
+LINKAGE SECTION.
+COPY "request.cpy".
+COPY "validation.cpy".
+COPY "response.cpy".
+PROCEDURE DIVISION USING HTTP-REQUEST VALIDATION HTTP-RESPONSE.
+    *> How Laravel answers a ValidationException: a form goes back
+    *> with its errors and input; an API client gets them as JSON
+    IF NOT RES-ERRORS-AS-JSON
+        CALL "FlashErrors" USING HTTP-REQUEST VALIDATION
+        CALL "RedirectBack" USING HTTP-RESPONSE
+        GOBACK
+    END-IF
+    *> "The name field is required. (and 2 more errors)"
+    MOVE SPACES TO WS-SUMMARY
+    IF VAL-ERROR-COUNT = 0
+        MOVE "The given data was invalid." TO WS-SUMMARY
+    ELSE
+        MOVE VAL-ERROR-MSG(1) TO WS-SUMMARY
+        COMPUTE WS-MORE = VAL-ERROR-COUNT - 1
+        IF WS-MORE > 0
+            MOVE WS-MORE TO WS-MORE-EDIT
+            STRING FUNCTION TRIM(VAL-ERROR-MSG(1)) " (and "
+                   FUNCTION TRIM(WS-MORE-EDIT) " more error"
+                DELIMITED BY SIZE INTO WS-SUMMARY
+            END-STRING
+            IF WS-MORE > 1
+                STRING FUNCTION TRIM(WS-SUMMARY) "s)"
+                    DELIMITED BY SIZE INTO WS-SUMMARY
+                END-STRING
+            ELSE
+                STRING FUNCTION TRIM(WS-SUMMARY) ")"
+                    DELIMITED BY SIZE INTO WS-SUMMARY
+                END-STRING
+            END-IF
+        END-IF
+    END-IF
+    *> {"message": "...", "errors": {"name": ["..."], ...}}
+    CALL "JsonResponse" USING HTTP-RESPONSE "422"
+    CALL "JsonObject" USING HTTP-RESPONSE " "
+    CALL "JsonString" USING HTTP-RESPONSE "message" WS-SUMMARY
+    CALL "JsonObject" USING HTTP-RESPONSE "errors"
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > VAL-ERROR-COUNT
+        CALL "JsonArray" USING HTTP-RESPONSE VAL-ERROR-FIELD(I)
+        CALL "JsonString" USING HTTP-RESPONSE " " VAL-ERROR-MSG(I)
+        CALL "JsonEnd" USING HTTP-RESPONSE
+    END-PERFORM
+    CALL "JsonEnd" USING HTTP-RESPONSE
+    CALL "JsonEnd" USING HTTP-RESPONSE
+    GOBACK.
+END PROGRAM FailedValidation.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. ValidationException.
 DATA DIVISION.
 WORKING-STORAGE SECTION.
 COPY "validation.cpy".
 LINKAGE SECTION.
 COPY "request.cpy".
+COPY "response.cpy".
 01 L-FIELD                      PIC X ANY LENGTH.
 01 L-MESSAGE                    PIC X ANY LENGTH.
-PROCEDURE DIVISION USING HTTP-REQUEST L-FIELD L-MESSAGE.
+PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE L-FIELD L-MESSAGE.
     *> throw ValidationException::withMessages(['email' => '...']):
-    *> the form shows it with @error('email'), like any other error
+    *> the form shows it with @error('email'), an API client gets a
+    *> 422, like any other failed validation
     INITIALIZE VALIDATION
     MOVE 1 TO VAL-ERROR-COUNT
     MOVE L-FIELD TO VAL-ERROR-FIELD(1)
     MOVE L-MESSAGE TO VAL-ERROR-MSG(1)
-    CALL "FlashErrors" USING HTTP-REQUEST VALIDATION
+    CALL "FailedValidation" USING HTTP-REQUEST VALIDATION HTTP-RESPONSE
     GOBACK.
-END PROGRAM WithErrors.
+END PROGRAM ValidationException.

@@ -1,9 +1,10 @@
 *> ===============================================================
 *> Routing.cbl
-*>   RouteTable  load routes/web.txt into a ROUTE-TABLE
+*>   RouteTable  load routes/web.txt and routes/api.txt into a
+*>               ROUTE-TABLE
 *>   Router      match a request: sets REQ-CONTROLLER, REQ-ACTION,
-*>               REQ-MIDDLEWARE and route parameters; status 200,
-*>               404 or 405
+*>               REQ-MIDDLEWARE, REQ-ROUTE-GROUP and route
+*>               parameters; status 200, 404 or 405 (and REQ-ALLOW)
 *> ===============================================================
 
 IDENTIFICATION DIVISION.
@@ -11,7 +12,7 @@ PROGRAM-ID. RouteTable.
 ENVIRONMENT DIVISION.
 INPUT-OUTPUT SECTION.
 FILE-CONTROL.
-    SELECT ROUTES-FILE ASSIGN TO "routes/web.txt"
+    SELECT OPTIONAL ROUTES-FILE ASSIGN TO DYNAMIC WS-ROUTES-PATH
         ORGANIZATION LINE SEQUENTIAL
         FILE STATUS WS-FS.
 DATA DIVISION.
@@ -20,9 +21,12 @@ FD ROUTES-FILE.
 01 ROUTE-LINE                   PIC X(512).
 WORKING-STORAGE SECTION.
 01 WS-FS                        PIC XX.
+01 WS-ROUTES-PATH               PIC X(64).
+01 WS-GROUP                     PIC X(8).
 01 WS-LINE                      PIC X(512).
 01 WS-METHOD                    PIC X(16).
 01 WS-URI                       PIC X(256).
+01 WS-FULL-URI                  PIC X(256).
 01 WS-ACTION                    PIC X(64).
 01 WS-AT                        PIC 9(4) COMP.
 01 WS-PTR                       PIC 9(4) COMP.
@@ -31,9 +35,20 @@ COPY "routes.cpy".
 PROCEDURE DIVISION USING ROUTE-TABLE.
     INITIALIZE ROUTE-TABLE
     MOVE "Y" TO RT-LOADED
+    *> routes/web.php, then routes/api.php, whose routes Laravel puts
+    *> under /api and in the api middleware group
+    MOVE "routes/web.txt" TO WS-ROUTES-PATH
+    MOVE "web" TO WS-GROUP
+    PERFORM LOAD-FILE
+    MOVE "routes/api.txt" TO WS-ROUTES-PATH
+    MOVE "api" TO WS-GROUP
+    PERFORM LOAD-FILE
+    GOBACK.
+
+LOAD-FILE.
     OPEN INPUT ROUTES-FILE
     IF WS-FS NOT = "00"
-        GOBACK
+        EXIT PARAGRAPH
     END-IF
     PERFORM UNTIL EXIT
         READ ROUTES-FILE
@@ -52,9 +67,21 @@ PROCEDURE DIVISION USING ROUTE-TABLE.
         IF WS-URI = SPACES OR WS-ACTION = SPACES OR RT-COUNT >= 64
             EXIT PERFORM CYCLE
         END-IF
+        *> /user in routes/api.txt is /api/user
+        IF WS-GROUP = "api"
+            MOVE SPACES TO WS-FULL-URI
+            IF WS-URI = "/"
+                MOVE "/api" TO WS-FULL-URI
+            ELSE
+                STRING "/api" WS-URI DELIMITED BY SIZE INTO WS-FULL-URI
+                END-STRING
+            END-IF
+            MOVE WS-FULL-URI TO WS-URI
+        END-IF
         ADD 1 TO RT-COUNT
         MOVE FUNCTION UPPER-CASE(WS-METHOD) TO RT-METHOD(RT-COUNT)
         MOVE WS-URI TO RT-URI(RT-COUNT)
+        MOVE WS-GROUP TO RT-GROUP(RT-COUNT)
         *> Whatever follows the action is the route's middleware:
         *> ->middleware(['auth'])
         IF WS-PTR <= LENGTH OF WS-LINE
@@ -72,8 +99,7 @@ PROCEDURE DIVISION USING ROUTE-TABLE.
             MOVE "__invoke" TO RT-ACTION(RT-COUNT)
         END-IF
     END-PERFORM
-    CLOSE ROUTES-FILE
-    GOBACK.
+    CLOSE ROUTES-FILE.
 END PROGRAM RouteTable.
 
 
@@ -106,6 +132,9 @@ COPY "routes.cpy".
 01 WS-BRACE                     PIC 9(4) COMP.
 01 R                            PIC 9(4) COMP.
 01 S                            PIC 9(4) COMP.
+01 WS-ALLOW-COUNT               PIC 9(4) COMP.
+01 WS-ALLOWED                   PIC X(8) OCCURS 8 TIMES.
+01 WS-METHOD                    PIC X(8).
 LINKAGE SECTION.
 COPY "request.cpy".
 01 L-STATUS                     PIC 9(3).
@@ -114,6 +143,8 @@ PROCEDURE DIVISION USING HTTP-REQUEST L-STATUS.
         CALL "RouteTable" USING ROUTE-TABLE
     END-IF
     MOVE 404 TO L-STATUS
+    MOVE SPACES TO REQ-ALLOW REQ-ROUTE-GROUP
+    MOVE 0 TO WS-ALLOW-COUNT
     MOVE REQ-PATH TO WS-PATH
     PERFORM SPLIT-PATH
     IF WS-TOO-MANY = "Y"
@@ -133,6 +164,7 @@ PROCEDURE DIVISION USING HTTP-REQUEST L-STATUS.
                 MOVE RT-CONTROLLER(R) TO REQ-CONTROLLER
                 MOVE RT-ACTION(R) TO REQ-ACTION
                 MOVE RT-MIDDLEWARE(R) TO REQ-MIDDLEWARE
+                MOVE RT-GROUP(R) TO REQ-ROUTE-GROUP
                 PERFORM VARYING S FROM 1 BY 1 UNTIL S > WS-CAP-COUNT
                     MOVE WS-CAP-KEY(S) TO REQ-PARAM-KEY(S)
                     MOVE WS-CAP-VAL(S) TO REQ-PARAM-VAL(S)
@@ -143,8 +175,12 @@ PROCEDURE DIVISION USING HTTP-REQUEST L-STATUS.
             END-IF
             *> The path exists, just not for this method
             MOVE 405 TO L-STATUS
+            PERFORM ALLOW-METHOD
         END-IF
     END-PERFORM
+    IF L-STATUS = 405
+        PERFORM JOIN-ALLOWED
+    END-IF
     GOBACK.
 
 SPLIT-PATH.
@@ -196,4 +232,39 @@ MATCH-SEGMENTS.
         END-IF
     END-PERFORM
     MOVE "Y" TO WS-MATCHED.
+ALLOW-METHOD.
+    *> For the 405's Allow header: each method once, HEAD with GET
+    MOVE RT-METHOD(R) TO WS-METHOD
+    PERFORM ADD-ALLOWED
+    IF RT-METHOD(R) = "GET"
+        MOVE "HEAD" TO WS-METHOD
+        PERFORM ADD-ALLOWED
+    END-IF.
+
+ADD-ALLOWED.
+    PERFORM VARYING S FROM 1 BY 1 UNTIL S > WS-ALLOW-COUNT
+        IF WS-ALLOWED(S) = WS-METHOD
+            EXIT PARAGRAPH
+        END-IF
+    END-PERFORM
+    IF WS-ALLOW-COUNT < 8
+        ADD 1 TO WS-ALLOW-COUNT
+        MOVE WS-METHOD TO WS-ALLOWED(WS-ALLOW-COUNT)
+    END-IF.
+
+JOIN-ALLOWED.
+    *> "GET, HEAD, PUT, PATCH, DELETE"
+    MOVE SPACES TO REQ-ALLOW
+    MOVE 1 TO WS-PTR
+    PERFORM VARYING S FROM 1 BY 1 UNTIL S > WS-ALLOW-COUNT
+        IF S > 1
+            STRING ", " DELIMITED BY SIZE
+                INTO REQ-ALLOW WITH POINTER WS-PTR
+            END-STRING
+        END-IF
+        STRING WS-ALLOWED(S) DELIMITED BY SPACE
+            INTO REQ-ALLOW WITH POINTER WS-PTR
+        END-STRING
+    END-PERFORM.
+
 END PROGRAM Router.

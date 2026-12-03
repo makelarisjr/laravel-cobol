@@ -3,10 +3,16 @@
 *>   AuthCheck        auth()->check(): "Y" or "N"
 *>   AuthId           auth()->id()
 *>   AuthUser         auth()->user()->name: one column of the user
+*>   AuthValidate     Auth::validate([...]): are these the right
+*>                    email and password? Logs nobody in.
 *>   AuthAttempt      Auth::attempt(['email' => ..., 'password' => ...])
 *>   AuthLogin        Auth::login($user)
 *>   AuthLogout       Auth::logout()
-*>   Authenticate     the "auth" middleware: guests go to /login
+*>   AuthCurrentToken $request->user()->currentAccessToken()->id
+*>   Authenticate     the "auth" middleware. "auth" and "auth:web"
+*>                    use the session: guests go to /login.
+*>                    "auth:sanctum" wants an API token (Sanctum.cbl).
+*>                    A guest who expects JSON gets 401 instead.
 *>   RedirectIfAuthenticated
 *>                    the "guest" middleware: users go to /dashboard
 *>
@@ -104,19 +110,21 @@ END PROGRAM AuthUser.
 
 
 IDENTIFICATION DIVISION.
-PROGRAM-ID. AuthAttempt.
+PROGRAM-ID. AuthValidate.
 DATA DIVISION.
 WORKING-STORAGE SECTION.
 COPY "model.cpy".
 01 WS-HASH                      PIC X(128).
 01 WS-MATCHES                   PIC X.
-01 WS-ID                        PIC X(32).
 LINKAGE SECTION.
 01 L-EMAIL                      PIC X ANY LENGTH.
 01 L-PASSWORD                   PIC X ANY LENGTH.
-PROCEDURE DIVISION USING L-EMAIL L-PASSWORD.
-    *> RETURN-CODE 0: logged in. 1: no such user, or the wrong
-    *> password (the caller must not say which). 2: could not check.
+01 L-ID                         PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-EMAIL L-PASSWORD L-ID.
+    *> RETURN-CODE 0: they match, and L-ID is the user's id.
+    *> 1: no such user, or the wrong password (the caller must not
+    *> say which). 2: could not check.
+    MOVE SPACES TO L-ID
     INITIALIZE MODEL-CALL
     MOVE "where" TO MC-OP
     MOVE "email" TO MC-FIELD
@@ -128,7 +136,7 @@ PROCEDURE DIVISION USING L-EMAIL L-PASSWORD.
     END-IF
     MOVE "N" TO WS-MATCHES
     IF MC-WAS-FOUND
-        MOVE MC-ID TO WS-ID
+        MOVE MC-ID TO L-ID
         MOVE "get" TO MC-OP
         MOVE "password" TO MC-FIELD
         CALL "User" USING MODEL-CALL
@@ -141,16 +149,39 @@ PROCEDURE DIVISION USING L-EMAIL L-PASSWORD.
         *> failed login takes as long either way and its timing does
         *> not tell anyone which emails have accounts
         CALL "HashMake" USING L-PASSWORD WS-HASH
+        MOVE SPACES TO L-ID
         MOVE 1 TO RETURN-CODE
         GOBACK
     END-IF
     CALL "HashCheck" USING L-PASSWORD WS-HASH WS-MATCHES
     IF RETURN-CODE NOT = 0
+        MOVE SPACES TO L-ID
         MOVE 2 TO RETURN-CODE
         GOBACK
     END-IF
     IF WS-MATCHES NOT = "Y"
+        MOVE SPACES TO L-ID
         MOVE 1 TO RETURN-CODE
+        GOBACK
+    END-IF
+    MOVE 0 TO RETURN-CODE
+    GOBACK.
+END PROGRAM AuthValidate.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AuthAttempt.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-ID                        PIC X(32).
+LINKAGE SECTION.
+01 L-EMAIL                      PIC X ANY LENGTH.
+01 L-PASSWORD                   PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-EMAIL L-PASSWORD.
+    *> RETURN-CODE 0: logged in. 1: no such user, or the wrong
+    *> password (the caller must not say which). 2: could not check.
+    CALL "AuthValidate" USING L-EMAIL L-PASSWORD WS-ID
+    IF RETURN-CODE NOT = 0
         GOBACK
     END-IF
     CALL "AuthLogin" USING WS-ID
@@ -198,24 +229,73 @@ END PROGRAM AuthLogout.
 
 
 IDENTIFICATION DIVISION.
+PROGRAM-ID. AuthCurrentToken.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "auth.cpy".
+LINKAGE SECTION.
+01 L-ID                         PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-ID.
+    *> The id of the API token this request logged in with, or
+    *> spaces when it came with a session cookie instead
+    MOVE AUTH-TOKEN-ID TO L-ID
+    GOBACK.
+END PROGRAM AuthCurrentToken.
+
+
+IDENTIFICATION DIVISION.
 PROGRAM-ID. Authenticate.
 DATA DIVISION.
 WORKING-STORAGE SECTION.
 01 WS-CHECK                     PIC X.
+01 WS-GUARD                     PIC X(64).
+01 WS-MESSAGE                   PIC X(256).
 01 WS-URL                       PIC X(2400).
 01 WS-URL-LEN                   PIC 9(8) COMP.
 LINKAGE SECTION.
 COPY "request.cpy".
 COPY "response.cpy".
 01 L-PHASE                      PIC X(8).
-PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE L-PHASE.
-    *> The "auth" middleware: a guest is sent to log in, and to the
-    *> page they wanted afterwards (redirect()->guest(), url.intended)
+01 L-PARAMETERS                 PIC X ANY LENGTH.
+PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE L-PHASE
+                         L-PARAMETERS.
+    *> The "auth" middleware. Its parameter names the guard, as in
+    *> auth:sanctum; none means the default, web. A guest is sent
+    *> to log in, and to the page they wanted afterwards
+    *> (redirect()->guest(), url.intended), unless they expect JSON:
+    *> then the answer is 401 {"message":"Unauthenticated."}.
     IF L-PHASE NOT = "before"
         GOBACK
     END-IF
-    CALL "AuthCheck" USING WS-CHECK
+    MOVE FUNCTION TRIM(L-PARAMETERS) TO WS-GUARD
+    EVALUATE WS-GUARD
+        WHEN SPACES
+        WHEN "web"
+            CALL "AuthCheck" USING WS-CHECK
+        WHEN "sanctum"
+            CALL "SanctumAuthenticate" USING HTTP-REQUEST WS-CHECK
+                WS-MESSAGE
+            IF WS-MESSAGE NOT = SPACES
+                CALL "Abort" USING HTTP-RESPONSE "500" WS-MESSAGE
+                MOVE "Y" TO RES-HALTED
+                GOBACK
+            END-IF
+        WHEN OTHER
+            MOVE SPACES TO WS-MESSAGE
+            STRING "Auth guard [" FUNCTION TRIM(WS-GUARD)
+                   "] is not defined." DELIMITED BY SIZE
+                INTO WS-MESSAGE
+            END-STRING
+            CALL "Abort" USING HTTP-RESPONSE "500" WS-MESSAGE
+            MOVE "Y" TO RES-HALTED
+            GOBACK
+    END-EVALUATE
     IF WS-CHECK = "Y"
+        GOBACK
+    END-IF
+    IF RES-ERRORS-AS-JSON
+        CALL "Abort" USING HTTP-RESPONSE "401" "Unauthenticated."
+        MOVE "Y" TO RES-HALTED
         GOBACK
     END-IF
     IF REQ-METHOD = "GET"

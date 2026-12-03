@@ -26,6 +26,7 @@ WORKING-STORAGE SECTION.
 COPY "session.cpy".
 01 WS-URL                       PIC X(2400).
 01 WS-URL-LEN                   PIC 9(8) COMP.
+01 WS-JSON-ERRORS               PIC X.
 LINKAGE SECTION.
 COPY "request.cpy".
 COPY "response.cpy".
@@ -46,15 +47,19 @@ PROCEDURE DIVISION USING HTTP-REQUEST HTTP-RESPONSE L-PHASE.
                 PERFORM REMEMBER-URL
             END-IF
             CALL "SessionSave" USING HTTP-RESPONSE
+            IF RETURN-CODE NOT = 0
+                *> Throw away the response, but not how errors are told
+                MOVE RES-JSON-ERRORS TO WS-JSON-ERRORS
+                INITIALIZE HTTP-RESPONSE
+                MOVE WS-JSON-ERRORS TO RES-JSON-ERRORS
+            END-IF
             EVALUATE RETURN-CODE
                 WHEN 0
                     CONTINUE
                 WHEN 2
-                    INITIALIZE HTTP-RESPONSE
                     CALL "Abort" USING HTTP-RESPONSE "500"
                         "The session is full (96 values). Nothing was saved."
                 WHEN OTHER
-                    INITIALIZE HTTP-RESPONSE
                     CALL "Abort" USING HTTP-RESPONSE "500"
                         "Could not write the session file. Is the session directory writable?"
             END-EVALUATE

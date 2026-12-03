@@ -19,3 +19,9 @@
     05 TS-COOKIE                PIC X(256).
     *> The browser's address, REMOTE_ADDR (blank: 127.0.0.1)
     05 TS-IP                    PIC X(45).
+    *> Headers sent with every request until the next test:
+    *> WithToken, WithHeader ($this->withHeaders([...]))
+    05 TS-AUTHORIZATION         PIC X(512).
+    05 TS-ACCEPT                PIC X(256).
+    05 TS-CONTENT-TYPE          PIC X(128).
+    05 TS-REQUESTED-WITH        PIC X(32).

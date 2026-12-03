@@ -11,3 +11,6 @@
     05 AUTH-ID                  PIC X(32).
     *> Their row, as the User model lays it out
     05 AUTH-RECORD              PIC X(1024).
+    *> The API token the request came with (auth:sanctum), by id:
+    *> $request->user()->currentAccessToken(). Spaces for a session.
+    05 AUTH-TOKEN-ID            PIC X(32).

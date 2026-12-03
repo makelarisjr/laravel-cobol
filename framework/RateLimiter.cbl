@@ -514,7 +514,13 @@ RESOLVE-KEY.
 
 TOO-MANY-ATTEMPTS.
     CALL "RateLimiterAvailableIn" USING WS-KEY WS-SECONDS
-    CALL "Abort" USING HTTP-RESPONSE "429" " "
+    *> Laravel's ThrottleRequestsException: an API client reads
+    *> {"message":"Too Many Attempts."}
+    IF RES-ERRORS-AS-JSON
+        CALL "Abort" USING HTTP-RESPONSE "429" "Too Many Attempts."
+    ELSE
+        CALL "Abort" USING HTTP-RESPONSE "429" " "
+    END-IF
     MOVE 0 TO WS-REMAINING
     PERFORM LIMIT-HEADERS
     *> When to come back: in seconds, and as a Unix time

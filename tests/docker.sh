@@ -278,6 +278,15 @@ else
     show "$code"
 fi
 
+# Processes are timed by perl, started from that same nearly empty
+# environment, and keep their files in /tmp
+if docker exec "$NAME" env -i /bin/sh -c 'command -v perl >/dev/null \
+        && perl -e "setpgrp(0,0); alarm(1); exit 0" && test -w /tmp'; then
+    pass "perl and a writable /tmp are there for processes"
+else
+    fail "perl and a writable /tmp are there for processes"
+fi
+
 if docker exec "$NAME" sh -c 'test -d storage/logs && test -w storage/logs'; then
     pass "the log's directory is there, and the app can write to it"
 else

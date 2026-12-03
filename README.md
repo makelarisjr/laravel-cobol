@@ -17,7 +17,7 @@ cp .env.example .env              # optional: every setting has a default
 make                              # builds public/index.cgi, ./artisan, build/run-tests
 ./artisan migrate                 # creates the tables in storage/database
 ./artisan serve                   # http://127.0.0.1:8000 (needs python3); register at /register
-./artisan test                    # 180 feature tests
+./artisan test                    # 210 feature tests
 sh tests/http.sh                  # 11 more, over real HTTP (needs curl and python3)
 ```
 
@@ -104,6 +104,7 @@ Laravel's `public/index.php` finds the app in `__DIR__.'/../'`.
 | `response()->json()`, `$request->json()` | `framework/JsonResponse.cbl`, `framework/Json.cbl`  |
 | Laravel Sanctum, `config/sanctum.php` | `framework/Sanctum.cbl`, `framework/PersonalAccessToken.cbl`; `SANCTUM_EXPIRATION` in `.env` |
 | `Http::` (the HTTP client)           | `framework/HttpClient.cbl`, `framework/copybooks/httpclient.cpy` |
+| `Process::`                          | `framework/Process.cbl`, `framework/copybooks/process.cpy` |
 | `vendor/laravel/framework`           | `framework/`                                           |
 | `.env`, `env()`                      | `.env`, `CALL "Env"`                                   |
 | `Log::`, `config/logging.php`        | `framework/Log.cbl`; `LOG_CHANNEL`, `LOG_PATH`, `LOG_LEVEL` in `.env` |
@@ -598,6 +599,77 @@ and can check it:
     CALL "AssertNothingLogged"
 ```
 
+## Processes
+
+The `Process` facade, for running other programs. A process is built up like
+an HTTP request, and then run:
+
+```cobol
+COPY "process.cpy".
+...
+    INITIALIZE PENDING-PROCESS
+    CALL "ProcessArg" USING PENDING-PROCESS "git"            *> Process::path($repository)
+    CALL "ProcessArg" USING PENDING-PROCESS "rev-parse"      *>   ->run(['git', 'rev-parse', 'HEAD'])
+    CALL "ProcessArg" USING PENDING-PROCESS "HEAD"
+    CALL "ProcessPath" USING PENDING-PROCESS WS-REPOSITORY
+    CALL "ProcessRun" USING PENDING-PROCESS PROCESS-RESULT
+    IF RETURN-CODE NOT = 0
+        *> It didn't run: 'The provided cwd "..." does not exist.'
+        DISPLAY FUNCTION TRIM(PROC-EXCEPTION) UPON SYSERR
+    ELSE
+        IF PROC-SUCCESSFUL                                   *> $result->successful()
+            CALL "ProcessOutputLine" USING PROCESS-RESULT "1" WS-COMMIT
+        END-IF
+    END-IF
+```
+
+It behaves as Laravel's does:
+
+- Each `ProcessArg` is one argument, passed on exactly as it is. No shell reads
+  it, so a value from a request can't run anything. `ProcessCommand` gives
+  `/bin/sh` a command line instead (`Process::run('ls -la | wc -l')`); don't
+  build one from input.
+- `ProcessEnv` sets an environment variable for the process, `ProcessPath` its
+  working directory and `ProcessInput` its stdin, which is otherwise empty.
+- A process gets 60 seconds, unless `ProcessTimeout` gives it more or less or
+  `ProcessForever` takes the limit away. Then it gets SIGTERM, and SIGKILL five
+  seconds later, and so does anything it started.
+- A non-zero exit code is a result, not an error. `PROC-EXIT-CODE` holds it,
+  with `PROC-SUCCESSFUL` and `PROC-FAILED` as conditions on it, and
+  `PROC-OUTPUT` and `PROC-ERROR-OUTPUT` hold what the process wrote, line breaks
+  included (`PROC-OUTPUT-LEN` and `PROC-ERROR-OUTPUT-LEN` long).
+  `ProcessOutputLine` gives one line of the output. `RETURN-CODE` is 1 only
+  where Laravel throws: when the process couldn't run, ran past its timeout
+  (`PROC-TIMED-OUT`), or failed after `ProcessThrow`. `PROC-EXCEPTION` then
+  holds the exception's message.
+
+Each process is a small shell script, written to `TMPDIR` (default `/tmp`) with
+every argument in single quotes, which `/bin/sh` runs. Its stdin, stdout and
+stderr are files next to the script. All of them are readable only by the app's
+user, and deleted afterwards. The variables from `ProcessEnv` are set only for
+the run, so a secret in one never shows on a command line. The timeout is kept
+by `perl`, which macOS, Debian and the Docker image come with; `ProcessForever`
+runs without it.
+
+Tests fake processes, as with `Process::fake()`:
+
+```cobol
+    CALL "ProcessFake" USING "git *" "0" "4f2a9c1"   *> Process::fake(['git *' => Process::result('4f2a9c1')])
+    CALL "ProcessPreventStrayProcesses"               *> anything else fails instead of running
+    ...                                               *> the code under test
+    CALL "ProcessAssertRan" USING "git rev-parse HEAD"
+    CALL "ProcessAssertRanWithEnv" USING "GIT_DIR" "/srv/app/.git"
+    CALL "ProcessAssertRanTimes" USING "git *" "1"
+```
+
+A pattern is matched against the arguments joined by spaces, or the command
+line. `ProcessFakeSequence` lines up several results for one pattern, and
+`ProcessFakeErrorOutput` gives the last fake an error output.
+`ProcessAssertRanInPath` and `ProcessAssertRanWithInput` look closer at the
+process `ProcessAssertRan` found, and `ProcessAssertNotRan` and
+`ProcessAssertNothingRan` check the opposite. As in Laravel, a process that no
+fake matches runs for real unless stray processes are prevented.
+
 ## What was ported
 
 - **Routing**: `{id}` parameters, first match wins, 404, and 405 (with an
@@ -629,6 +701,12 @@ and can check it:
 - **Logging**: `Log::emergency` to `Log::debug`, the `single`, `stderr` and
   `null` channels, `LOG_LEVEL`, Monolog's line format, and 500s reported to the
   log.
+- **Processes**: `Process::run` with an array of arguments or a command line;
+  `env`, `path`, `input`, `timeout`, `forever` and `throw`; the result's
+  `command`, `exitCode`, `successful`, `failed`, `output` and `errorOutput`;
+  Laravel's exception messages; `Process::fake` with command patterns and
+  sequences, `preventStrayProcesses`, `assertRan`, `assertNotRan`,
+  `assertRanTimes` and `assertNothingRan`.
 - **HTTP client**: `Http::get`, `head`, `post`, `put`, `patch`, `delete` and
   `send`; `baseUrl`, `withHeaders`, `withToken`, `withBasicAuth`, `accept`,
   `acceptJson`, `withUserAgent`, `asJson`, `asForm`, `withBody`, `timeout`,
@@ -683,9 +761,13 @@ and can check it:
   `AssertAuthenticated`, `AssertGuest`, `FromIp`, `FreezeTime`, `Travel`,
   `TravelBack`, `HttpAssertSent` (with `HttpAssertSentHeader` and
   `HttpAssertSentBody`), `HttpAssertNotSent`, `HttpAssertSentCount`,
-  `HttpAssertNothingSent`, `Skip`, a separate test database and session
-  directory, and `RefreshDatabase`. Every test starts with an empty rate
-  limiter, the real clock and no HTTP fakes, as a fresh Laravel app would.
+  `HttpAssertNothingSent`, `ProcessAssertRan` (with `ProcessAssertRanWithEnv`,
+  `ProcessAssertRanInPath` and `ProcessAssertRanWithInput`),
+  `ProcessAssertNotRan`, `ProcessAssertRanTimes`, `ProcessAssertNothingRan`,
+  `AssertLogged`, `AssertNotLogged`, `AssertNothingLogged`, `Skip`, a separate
+  test database and session directory, and `RefreshDatabase`. Every test starts
+  with an empty rate limiter, the real clock, no HTTP or process fakes and an
+  empty log, as a fresh Laravel app would.
   `sh tests/generators.sh` checks that generated models build and work, in a
   scratch copy of the app, and `sh tests/docker.sh` checks the Docker image.
 
@@ -713,6 +795,9 @@ drops the rest. The framework guards against that wherever user input arrives:
   The HTTP client refuses them outright in the headers it sends, as Guzzle does.
 - The HTTP client refuses a header, data value, URL or body that doesn't fit,
   and an API response larger than 64 KB, rather than send or read part of it.
+- A process argument, environment variable or input that doesn't fit is
+  refused rather than cut, and so is one with a NUL byte, which would end it
+  early.
 - `-debug` builds stop with an error on an out-of-range subscript instead of
   corrupting memory.
 
@@ -736,6 +821,12 @@ in a URL of up to 2 KB or a body of up to 64 KB. It reads up to 48 response
 headers and a 64 KB body. Each request starts a curl process.
 
 A log message is cut at 8,000 characters, and the line says `[truncated]`.
+
+A process takes 32 arguments of up to 1 KB each, or a command line of up to
+4 KB, plus 16 environment variables and 64 KB of input. It keeps the first
+64 KB of the output and of the error output, and `PROC-OUTPUT-CUT` and
+`PROC-ERROR-OUTPUT-CUT` say when there was more. Each process starts a shell,
+and perl when it has a timeout.
 
 Rate limits count the address the connection comes from (`REMOTE_ADDR`). Behind
 a reverse proxy, or anything else that forwards connections, every guest has the

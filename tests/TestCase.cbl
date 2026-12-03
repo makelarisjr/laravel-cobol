@@ -3,7 +3,7 @@
 *>   It               start a test:  it('does something'). Like a
 *>                    fresh Laravel app per test, it empties the
 *>                    rate limiter, puts the clock back, forgets
-*>                    any Http fakes and empties the log.
+*>                    any Http and Process fakes and empties the log.
 *>   Skip             ->skip('reason'): the test can't run here
 *>   Get, PostForm    send a request through the Kernel, in-process,
 *>                    with the session cookie, like a browser. PostForm
@@ -61,6 +61,14 @@
 *>   HttpAssertNotSent     Http::assertNotSent()
 *>   HttpAssertSentCount   Http::assertSentCount(2)
 *>   HttpAssertNothingSent Http::assertNothingSent()
+*>   ProcessAssertRan Process::assertRan(): a process with this
+*>                    command (* is a wildcard) ran. Then:
+*>     ProcessAssertRanWithEnv    ...it was given this variable
+*>     ProcessAssertRanInPath     ...it ran in this directory
+*>     ProcessAssertRanWithInput  ...it was given this input
+*>   ProcessAssertNotRan      Process::assertNotRan()
+*>   ProcessAssertRanTimes    Process::assertRanTimes('git *', 2)
+*>   ProcessAssertNothingRan  Process::assertNothingRan()
 *>   AssertLogged     Log::spy() ... shouldHaveReceived('error'): an
 *>                    entry of this level contains the text
 *>   AssertNotLogged  ...or none does
@@ -84,6 +92,7 @@ PROCEDURE DIVISION USING L-DESCRIPTION.
     CALL "RateLimiterStore" USING "flush" " " WS-ATTEMPTS WS-RESET-AT
     CALL "Clock" USING "back" WS-SECONDS
     CALL "HttpFakeReset"
+    CALL "ProcessFakeReset"
     CALL "LogFlush"
     MOVE SPACES TO TS-IP TS-AUTHORIZATION TS-ACCEPT TS-CONTENT-TYPE
                    TS-REQUESTED-WITH
@@ -1727,3 +1736,243 @@ PROCEDURE DIVISION.
     END-IF
     GOBACK.
 END PROGRAM AssertNothingLogged.
+
+
+*> ---- Process::fake() assertions -------------------------------------
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. ProcessAssertRan.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "processfake.cpy".
+01 WS-MATCH                     PIC X.
+01 WS-MESSAGE                   PIC X(300).
+01 I                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-COMMAND                    PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-COMMAND.
+    *> Process::assertRan('git rev-parse HEAD'): a process with this
+    *> command (* is a wildcard) ran. ProcessAssertRanWithEnv,
+    *> ProcessAssertRanInPath and ProcessAssertRanWithInput then look
+    *> at the first one that matched.
+    ADD 1 TO TS-ASSERTIONS
+    MOVE 0 TO PF-ASSERT-AT
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > PF-RAN-COUNT OR I > 32
+        CALL "StrIs" USING L-COMMAND PF-RAN-COMMAND(I) WS-MATCH
+        IF WS-MATCH = "Y"
+            MOVE I TO PF-ASSERT-AT
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    IF PF-ASSERT-AT = 0
+        MOVE SPACES TO WS-MESSAGE
+        STRING "An expected process was not invoked: "
+               FUNCTION TRIM(L-COMMAND)
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM ProcessAssertRan.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. ProcessAssertNotRan.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "processfake.cpy".
+01 WS-MATCH                     PIC X.
+01 WS-MESSAGE                   PIC X(300).
+01 I                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-COMMAND                    PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-COMMAND.
+    *> Process::assertNotRan('rm *')
+    ADD 1 TO TS-ASSERTIONS
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > PF-RAN-COUNT OR I > 32
+        CALL "StrIs" USING L-COMMAND PF-RAN-COMMAND(I) WS-MATCH
+        IF WS-MATCH = "Y"
+            MOVE SPACES TO WS-MESSAGE
+            STRING "An unexpected process was invoked: "
+                   FUNCTION TRIM(PF-RAN-COMMAND(I))
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+            CALL "RecordFailure" USING WS-MESSAGE
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    GOBACK.
+END PROGRAM ProcessAssertNotRan.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. ProcessAssertRanTimes.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "processfake.cpy".
+01 WS-MATCH                     PIC X.
+01 WS-COUNT                     PIC 9(4) COMP.
+01 WS-EXPECTED                  PIC Z(3)9.
+01 WS-ACTUAL                    PIC Z(3)9.
+01 WS-MESSAGE                   PIC X(300).
+01 I                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-COMMAND                    PIC X ANY LENGTH.
+01 L-TIMES                      PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-COMMAND L-TIMES.
+    *> Process::assertRanTimes('git *', 2). A blank command counts
+    *> every process.
+    ADD 1 TO TS-ASSERTIONS
+    MOVE 0 TO WS-COUNT
+    IF L-COMMAND = SPACES
+        MOVE PF-RAN-COUNT TO WS-COUNT
+    ELSE
+        PERFORM VARYING I FROM 1 BY 1 UNTIL I > PF-RAN-COUNT OR I > 32
+            CALL "StrIs" USING L-COMMAND PF-RAN-COMMAND(I) WS-MATCH
+            IF WS-MATCH = "Y"
+                ADD 1 TO WS-COUNT
+            END-IF
+        END-PERFORM
+    END-IF
+    MOVE FUNCTION NUMVAL(L-TIMES) TO WS-EXPECTED
+    MOVE WS-COUNT TO WS-ACTUAL
+    IF WS-EXPECTED NOT = WS-ACTUAL
+        MOVE SPACES TO WS-MESSAGE
+        IF L-COMMAND = SPACES
+            STRING "Expected " FUNCTION TRIM(WS-EXPECTED)
+                   " processes to run, but " FUNCTION TRIM(WS-ACTUAL)
+                   " did."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        ELSE
+            STRING "Expected [" FUNCTION TRIM(L-COMMAND) "] to run "
+                   FUNCTION TRIM(WS-EXPECTED) " times, but it ran "
+                   FUNCTION TRIM(WS-ACTUAL) " times."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        END-IF
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM ProcessAssertRanTimes.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. ProcessAssertNothingRan.
+PROCEDURE DIVISION.
+    *> Process::assertNothingRan()
+    CALL "ProcessAssertRanTimes" USING " " "0"
+    GOBACK.
+END PROGRAM ProcessAssertNothingRan.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. ProcessAssertRanWithEnv.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "processfake.cpy".
+01 WS-MESSAGE                   PIC X(300).
+01 K                            PIC 9(4) COMP.
+01 I                            PIC 9(4) COMP.
+LINKAGE SECTION.
+01 L-NAME                       PIC X ANY LENGTH.
+01 L-VALUE                      PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-NAME L-VALUE.
+    *> The process ProcessAssertRan found was given this variable,
+    *> with this value, by ProcessEnv
+    ADD 1 TO TS-ASSERTIONS
+    IF PF-ASSERT-AT = 0
+        CALL "RecordFailure" USING
+            "No process to look at: call ProcessAssertRan first."
+        GOBACK
+    END-IF
+    MOVE PF-ASSERT-AT TO K
+    MOVE SPACES TO WS-MESSAGE
+    PERFORM VARYING I FROM 1 BY 1 UNTIL I > PF-RAN-ENV-COUNT(K)
+        IF PF-RAN-ENV-NAME(K, I) = L-NAME
+            EXIT PERFORM
+        END-IF
+    END-PERFORM
+    EVALUATE TRUE
+        WHEN I > PF-RAN-ENV-COUNT(K)
+            STRING "The process was not given [" FUNCTION TRIM(L-NAME)
+                   "]."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+        WHEN PF-RAN-ENV-VALUE(K, I) NOT = L-VALUE
+            STRING "[" FUNCTION TRIM(L-NAME) "] was ["
+                   FUNCTION TRIM(PF-RAN-ENV-VALUE(K, I)) "], not ["
+                   FUNCTION TRIM(L-VALUE) "]."
+                DELIMITED BY SIZE INTO WS-MESSAGE
+            END-STRING
+    END-EVALUATE
+    IF WS-MESSAGE NOT = SPACES
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM ProcessAssertRanWithEnv.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. ProcessAssertRanInPath.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "processfake.cpy".
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+01 L-PATH                       PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-PATH.
+    *> The process ProcessAssertRan found ran in this directory
+    *> (ProcessPath; blank for the app's own)
+    ADD 1 TO TS-ASSERTIONS
+    IF PF-ASSERT-AT = 0
+        CALL "RecordFailure" USING
+            "No process to look at: call ProcessAssertRan first."
+        GOBACK
+    END-IF
+    IF PF-RAN-PATH(PF-ASSERT-AT) NOT = L-PATH
+        MOVE SPACES TO WS-MESSAGE
+        STRING "The process ran in [" FUNCTION TRIM(PF-RAN-PATH(PF-ASSERT-AT))
+               "], not [" FUNCTION TRIM(L-PATH) "]."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM ProcessAssertRanInPath.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. ProcessAssertRanWithInput.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+COPY "testing.cpy".
+COPY "processfake.cpy".
+01 WS-MESSAGE                   PIC X(300).
+LINKAGE SECTION.
+01 L-INPUT                      PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-INPUT.
+    *> The process ProcessAssertRan found was given this input
+    *> (ProcessInput; the first 1,024 characters are kept)
+    ADD 1 TO TS-ASSERTIONS
+    IF PF-ASSERT-AT = 0
+        CALL "RecordFailure" USING
+            "No process to look at: call ProcessAssertRan first."
+        GOBACK
+    END-IF
+    IF PF-RAN-INPUT(PF-ASSERT-AT) NOT = L-INPUT
+        MOVE SPACES TO WS-MESSAGE
+        STRING "The process's input was ["
+               FUNCTION TRIM(PF-RAN-INPUT(PF-ASSERT-AT))
+               "], not [" FUNCTION TRIM(L-INPUT) "]."
+            DELIMITED BY SIZE INTO WS-MESSAGE
+        END-STRING
+        CALL "RecordFailure" USING WS-MESSAGE
+    END-IF
+    GOBACK.
+END PROGRAM ProcessAssertRanWithInput.

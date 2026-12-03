@@ -15,12 +15,83 @@
 *>                    A guest who expects JSON gets 401 instead.
 *>   RedirectIfAuthenticated
 *>                    the "guest" middleware: users go to /dashboard
+*>   AuthModel        the model users are, config/auth.php's provider
+*>   AuthProvider     ask that model: CALL it with a MODEL-CALL
 *>
 *> Being logged in is one session value, "login_web", holding the
 *> user's id (Laravel's key is login_web_<hash of the guard class>).
-*> Users come from the User model (config/auth.php's provider) and
-*> its email column; passwords are checked with Hash.cbl.
+*> Users come from the AUTH_MODEL model, User unless .env names
+*> another, and its email column; passwords are checked with
+*> Hash.cbl.
+*>
+*> The model answers what the features in use ask of it. Both
+*> guards, the session's and auth:sanctum, only "find" by id.
+*> AuthUser asks it to "get" a column of the row. AuthValidate and
+*> AuthAttempt look the email up ("where", MC-FIELD "email") and
+*> "get" the "password" column. A model whose rows only log in
+*> with API tokens needs nothing but "find".
 *> ===============================================================
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AuthModel.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-MODEL                     PIC X(256).
+LINKAGE SECTION.
+01 L-MODEL                      PIC X ANY LENGTH.
+PROCEDURE DIVISION USING L-MODEL.
+    *> 'model' => env('AUTH_MODEL', App\Models\User::class). Read on
+    *> every call, as Env is: cheap, and a test can change it. Set
+    *> but blank (AUTH_MODEL=) is the default too: no program has
+    *> an empty name.
+    CALL "Env" USING "AUTH_MODEL" "User" WS-MODEL
+    IF WS-MODEL = SPACES
+        MOVE "User" TO WS-MODEL
+    END-IF
+    MOVE FUNCTION TRIM(WS-MODEL) TO L-MODEL
+    GOBACK.
+END PROGRAM AuthModel.
+
+
+IDENTIFICATION DIVISION.
+PROGRAM-ID. AuthProvider.
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01 WS-MODEL                     PIC X(256).
+01 WS-PROGRAM                   PIC X(31).
+LINKAGE SECTION.
+COPY "model.cpy".
+PROCEDURE DIVISION USING MODEL-CALL.
+    *> Laravel's EloquentUserProvider: the guards ask it, and it asks
+    *> the model. A name no program answers to is reported in
+    *> MC-ERROR, as a model's own errors are.
+    CALL "AuthModel" USING WS-MODEL
+    IF WS-MODEL(32:) NOT = SPACES
+        MOVE "N" TO MC-FOUND
+        MOVE SPACES TO MC-ERROR
+        STRING "Auth model [" DELIMITED BY SIZE
+               WS-MODEL DELIMITED BY SPACE
+               "] is longer than a program name can be (31 characters)."
+                   DELIMITED BY SIZE
+            INTO MC-ERROR
+        END-STRING
+        GOBACK
+    END-IF
+    MOVE WS-MODEL TO WS-PROGRAM
+    CALL WS-PROGRAM USING MODEL-CALL
+        ON EXCEPTION
+            MOVE "N" TO MC-FOUND
+            MOVE SPACES TO MC-ERROR
+            STRING "Auth model [" DELIMITED BY SIZE
+                   WS-MODEL DELIMITED BY SPACE
+                   "] was not found. Run make if it is new."
+                       DELIMITED BY SIZE
+                INTO MC-ERROR
+            END-STRING
+    END-CALL
+    GOBACK.
+END PROGRAM AuthProvider.
+
 
 IDENTIFICATION DIVISION.
 PROGRAM-ID. AuthCheck.
@@ -47,7 +118,7 @@ PROCEDURE DIVISION USING L-RESULT.
             INITIALIZE MODEL-CALL
             MOVE "find" TO MC-OP
             MOVE WS-ID TO MC-VALUE
-            CALL "User" USING MODEL-CALL
+            CALL "AuthProvider" USING MODEL-CALL
             IF MC-WAS-FOUND
                 MOVE MC-ID TO AUTH-ID
                 MOVE MC-RECORD TO AUTH-RECORD
@@ -100,7 +171,7 @@ PROCEDURE DIVISION USING L-FIELD L-VALUE.
     MOVE "get" TO MC-OP
     MOVE L-FIELD TO MC-FIELD
     MOVE AUTH-RECORD TO MC-RECORD
-    CALL "User" USING MODEL-CALL
+    CALL "AuthProvider" USING MODEL-CALL
     *> Never the password's hash, even if a view asks for it
     IF MC-FIELD NOT = "password"
         MOVE MC-VALUE TO L-VALUE
@@ -129,7 +200,7 @@ PROCEDURE DIVISION USING L-EMAIL L-PASSWORD L-ID.
     MOVE "where" TO MC-OP
     MOVE "email" TO MC-FIELD
     MOVE L-EMAIL TO MC-VALUE
-    CALL "User" USING MODEL-CALL
+    CALL "AuthProvider" USING MODEL-CALL
     IF MC-ERROR NOT = SPACES
         MOVE 2 TO RETURN-CODE
         GOBACK
@@ -139,7 +210,7 @@ PROCEDURE DIVISION USING L-EMAIL L-PASSWORD L-ID.
         MOVE MC-ID TO L-ID
         MOVE "get" TO MC-OP
         MOVE "password" TO MC-FIELD
-        CALL "User" USING MODEL-CALL
+        CALL "AuthProvider" USING MODEL-CALL
         MOVE MC-VALUE TO WS-HASH
     ELSE
         MOVE SPACES TO WS-HASH

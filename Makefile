@@ -13,7 +13,7 @@ COBC     ?= cobc
 # -A passes a flag to the C compiler: UTF-8 bytes in literals (the test
 # runner's ✓) are intended.
 COBFLAGS ?= -free -debug -A -Wno-invalid-source-encoding
-COPYPATH := -I framework/copybooks -I app/Models -I tests
+COPYPATH := -I framework/copybooks -I app/Models -I tests -I tests/Fixtures/Models
 # libsodium hashes passwords (framework/Hash.cbl). pkg-config, or
 # else $HOMEBREW_PREFIX, says where it is; on Linux the linker knows.
 LDLIBS   ?= $(shell pkg-config --libs libsodium 2>/dev/null \
@@ -23,13 +23,17 @@ FRAMEWORK := $(wildcard framework/*.cbl)
 APP       := $(wildcard app/Http/Controllers/*.cbl app/Http/Controllers/*/*.cbl \
                        app/Http/Middleware/*.cbl app/Models/*.cbl)
 SUITES    := $(sort $(wildcard tests/Feature/*Test.cbl tests/Feature/*/*Test.cbl))
-COPYBOOKS := $(wildcard framework/copybooks/*.cpy app/Models/*.cpy tests/*.cpy)
+# Programs only the tests use: models, jobs and the like that a suite
+# needs but the app does not have
+FIXTURES  := $(wildcard tests/Fixtures/*/*.cbl)
+COPYBOOKS := $(wildcard framework/copybooks/*.cpy app/Models/*.cpy tests/*.cpy \
+                       tests/Fixtures/*/*.cpy)
 
 LIB_OBJS  := $(patsubst %.cbl,build/obj/%.o,$(FRAMEWORK) $(APP))
-TEST_OBJS := $(patsubst %.cbl,build/obj/%.o,tests/TestCase.cbl $(SUITES))
+TEST_OBJS := $(patsubst %.cbl,build/obj/%.o,tests/TestCase.cbl $(FIXTURES) $(SUITES))
 
 SOURCES   := $(FRAMEWORK) $(APP) artisan.cbl public/index.cbl \
-             tests/TestCase.cbl tests/TestRunner.cbl $(SUITES)
+             tests/TestCase.cbl tests/TestRunner.cbl $(FIXTURES) $(SUITES)
 
 all: public/index.cgi artisan build/run-tests build/test-suites.txt \
      build/programs.txt build/reserved-words.txt

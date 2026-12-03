@@ -17,7 +17,7 @@ cp .env.example .env              # optional: every setting has a default
 make                              # builds public/index.cgi, ./artisan, build/run-tests
 ./artisan migrate                 # creates the tables in storage/database
 ./artisan serve                   # http://127.0.0.1:8000 (needs python3); register at /register
-./artisan test                    # 163 feature tests
+./artisan test                    # 169 feature tests
 sh tests/http.sh                  # 11 more, over real HTTP (needs curl and python3)
 ```
 
@@ -94,6 +94,7 @@ Laravel's `public/index.php` finds the app in `__DIR__.'/../'`.
 | Breeze's `app/Http/Controllers/Auth` | `app/Http/Controllers/Auth/*.cbl`                      |
 | `app/Http/Middleware`, `bootstrap/app.php` | `app/Http/Middleware/*.cbl`, `bootstrap/middleware.txt` (`[web]` and `[api]` start the groups, `[aliases]` names route middleware) |
 | `config/hashing.php`                 | `ARGON_MEMORY`, `ARGON_TIME` in `.env`                 |
+| `config/auth.php`'s provider model   | `AUTH_MODEL` in `.env` (default `User`)                |
 | `app/Models/User.php` + migration    | `app/Models/User.cbl` + `user.cpy` (the record layout is the schema) |
 | `database/migrations/*.php`          | `database/migrations.txt`, one line per table, in order |
 | `resources/views/*.blade.php`        | `resources/views/*.blade.html`                         |
@@ -289,6 +290,34 @@ Tests can skip the login form:
     ...
     CALL "AssertAuthenticated"
 ```
+
+### The users' model
+
+Users are rows of the `User` model unless `AUTH_MODEL` in `.env` names another,
+as `config/auth.php`'s provider does. The guards ask that model only for what
+the features in use need:
+
+| Feature                                   | The model must answer                         |
+|-------------------------------------------|-----------------------------------------------|
+| the session guard, `auth:sanctum`         | `find`, by id                                 |
+| `AuthUser`, `auth()->user()->name`        | `get`, a column of the row in `MC-RECORD`     |
+| `AuthValidate`, `AuthAttempt`, `/login`   | `where` on `email`, then `get` of `password`  |
+
+So a model whose rows only log in with API tokens, a device or another service
+say, needs nothing a generated model doesn't already have:
+
+```sh
+./artisan make:model Device --migration
+echo "AUTH_MODEL=Device" >> .env
+```
+
+```cobol
+    CALL "CreateToken" USING WS-DEVICE-ID "ci" WS-TOKEN   *> $device->createToken('ci')
+```
+
+and requests with that token through `auth:sanctum` are that device's, for
+`AuthId`. If no program has the name, `auth:sanctum` answers 500 and says so,
+and the session guard sees only guests.
 
 ## Rate limiting
 
@@ -545,7 +574,8 @@ through curl; under a plain `./artisan test` that suite is skipped.
   and `guest` middleware, `Auth::attempt`, `Auth::validate`, `Auth::login`,
   `Auth::logout`, `auth()->check()`, `auth()->id()`, `auth()->user()`, and
   `redirect()->intended()`, and Breeze's login throttling. Passwords are hashed
-  with Argon2id (libsodium), in PHP's format.
+  with Argon2id (libsodium), in PHP's format. The provider's model is
+  `AUTH_MODEL`.
 - **JSON APIs**: `routes/api.php` and the `api` group; JSON request bodies as
   input; `response()->json()`, `response()->noContent()`; JSON errors when
   `$request->expectsJson()` or the URL is under `/api`, with Laravel's

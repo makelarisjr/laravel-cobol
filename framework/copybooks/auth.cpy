@@ -9,7 +9,7 @@
     05 AUTH-RESOLVED            PIC X.
     *> The user's id, or spaces for a guest
     05 AUTH-ID                  PIC X(32).
-    *> Their row, as the User model lays it out
+    *> Their row, as the AUTH_MODEL model (User) lays it out
     05 AUTH-RECORD              PIC X(1024).
     *> The API token the request came with (auth:sanctum), by id:
     *> $request->user()->currentAccessToken(). Spaces for a session.
